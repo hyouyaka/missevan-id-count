@@ -596,6 +596,24 @@ test("Missevan paid revenue exposes episode details without querying totals for 
   ]);
 });
 
+test("Missevan revenue fails when full drama details are unavailable", async () => {
+  let rewardLookups = 0;
+  const executor = createStatsTaskExecutor(createDependencies({
+    aggregateRevenueFinancials,
+    missevanClient: {
+      async getDramaInfo() { return null; },
+      async getRewardDetailMeta() { rewardLookups += 1; },
+    },
+  }));
+  const task = createRevenueTask([9]);
+  task.platform = "missevan";
+  await executor(task, { report() {} });
+
+  assert.equal(task.failedCount, 1);
+  assert.equal(task.result.revenueResults[0].failed, true);
+  assert.equal(rewardLookups, 0);
+});
+
 test("Manbo episode revenue lets official pay count win both bounds", async () => {
   const { result } = await runManboRevenueTask(
     {

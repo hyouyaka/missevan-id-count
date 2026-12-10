@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { toast } from "sonner";
 
 const testState = vi.hoisted(() => ({
   actions: [],
@@ -371,7 +372,7 @@ test("late access denial cancels the running refresh task and releases history a
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/review-task/cancel"))).toBe(true);
 });
 
-test("failed details abort outstanding cards without creating a statistics task", async () => {
+test("failed details with no audio hint do not create a statistics task", async () => {
   const cards = createDeferred();
   let cardSignal;
   const fetchMock = stubReplayRequests({
@@ -380,14 +381,53 @@ test("failed details abort outstanding cards without creating a statistics task"
   });
   render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
   await screen.findByRole("button", { name: "启动 ID 统计" });
-  await act(async () => testState.output.onReplayHistoryEntry(replayHistoryEntry("failed-details", {
+  let replay;
+  act(() => { replay = testState.output.onReplayHistoryEntry(replayHistoryEntry("failed-details", {
     version: 1, operation: "paid_id", dramaIds: ["42"],
-  })));
+  })); });
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/getdramas"))).toBe(true));
+  await act(async () => {
+    cards.resolve(jsonResponse({ success: false, results: [] }));
+    await replay;
+  });
   expect(cardSignal.aborted).toBe(true);
   expect(testState.output.historyActionsDisabled).toBe(false);
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/stat-tasks"))).toBe(false);
-  await act(async () => cards.resolve(jsonResponse({ success: true, results: [{ id: "42", cover: "stale" }] })));
   expect(testState.results.results).toEqual([]);
+});
+
+test("history retries failed details with the audio hint from a late card", async () => {
+  const cards = createDeferred();
+  const detailBodies = [];
+  const taskBodies = [];
+  stubReplayRequests({
+    cards: () => cards.promise,
+    details: (options) => {
+      const body = JSON.parse(options.body);
+      detailBodies.push(body);
+      return Promise.resolve(jsonResponse(body.sound_id_map["42"] === 81
+        ? [freshDrama([{ sound_id: 81, need_pay: 1 }, { sound_id: 82, vip_free: 1 }])]
+        : [{ success: false, id: "42" }]));
+    },
+    task: (options) => {
+      taskBodies.push(JSON.parse(options.body));
+      return Promise.resolve(jsonResponse({ taskId: "review-task", status: "completed", result: { idResults: [] } }));
+    },
+  });
+  render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
+  await screen.findByRole("button", { name: "启动 ID 统计" });
+  let replay;
+  act(() => { replay = testState.output.onReplayHistoryEntry(replayHistoryEntry("late-audio", {
+    version: 1, operation: "paid_id", dramaIds: ["42"],
+  })); });
+  await waitFor(() => expect(detailBodies).toHaveLength(1));
+  await act(async () => {
+    cards.resolve(jsonResponse({ success: true, results: [{ id: "42", sound_id: 81 }] }));
+    await replay;
+  });
+  expect(detailBodies.map((body) => body.sound_id_map)).toEqual([{}, { 42: 81 }]);
+  expect(taskBodies).toHaveLength(1);
+  expect(taskBodies[0].episodes.map((episode) => episode.sound_id)).toEqual([81, 82]);
 });
 
 test.each(["failed", "cancelled"])("ToolView releases history actions when an ordinary task is %s", async (status) => {
@@ -429,6 +469,7 @@ test("paid replay refreshes the work and submits newly paid episodes", async () 
       return Promise.resolve(jsonResponse([freshDrama([
         { sound_id: "old", name: "旧付费", need_pay: true },
         { sound_id: "new", name: "新增付费", need_pay: true },
+        { sound_id: "member", name: "会员集", vip_free: 1 },
       ])]));
     }
     if (path.includes("/stat-tasks") && options.method === "POST") {
@@ -447,8 +488,32 @@ test("paid replay refreshes the work and submits newly paid episodes", async () 
   await waitFor(() => expect(bodies).toHaveLength(1));
   expect(detailBodies).toEqual([{ drama_ids: ["42"], force_refresh: true, sound_id_map: {} }]);
   expect(fetchMock.mock.calls.some(([url, options]) => String(url).includes("/getdramacards") && JSON.parse(options.body).suppressUsageLog === true)).toBe(true);
-  expect(bodies[0].episodes.map((item) => item.sound_id)).toEqual(["old", "new"]);
+  expect(bodies[0].episodes.map((item) => item.sound_id)).toEqual(["old", "new", "member"]);
   expect(bodies[0].source).toBe("42payIDrefresh");
+});
+
+test.each(["shortcut", "history"])("paid ID %s keeps imported episodes and warns when payment status is unknown", async (entryPoint) => {
+  vi.mocked(toast.warning).mockClear();
+  const fetchMock = stubReplayRequests({
+    details: () => Promise.resolve(jsonResponse([freshDrama([
+      { sound_id: "paid", name: "付费集", need_pay: 1 },
+      { sound_id: "unknown", name: "未知分集", need_pay: null, price: null, payment_status_unknown: true },
+    ])])),
+  });
+  render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
+  await screen.findByRole("button", { name: "启动 ID 统计" });
+  await act(async () => {
+    if (entryPoint === "shortcut") {
+      await testState.results.onStartDramaPaidIdStatistics("42", { platform: "missevan" });
+    } else {
+      await testState.output.onReplayHistoryEntry(replayHistoryEntry("unknown-payment", {
+        version: 1, operation: "paid_id", dramaIds: ["42"],
+      }));
+    }
+  });
+  expect(testState.results.dramas[0].episodes.episode.map(({ sound_id }) => sound_id)).toEqual(["paid", "unknown"]);
+  expect(toast.warning).toHaveBeenCalledWith("付费状态暂不可用");
+  expect(fetchMock.mock.calls.some(([url, options]) => String(url).includes("/stat-tasks") && options?.method === "POST")).toBe(false);
 });
 
 test("late replay cards patch after statistics completes without losing refreshed selection", async () => {

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -15,7 +15,7 @@ vi.mock("@/app/ongoingData", () => ({
         cover: "",
         main_cv_text: "CV甲",
         updated_at: "2026-08-21",
-        metrics: { view_count: { value: 12000 } },
+        metrics: { view_count: { value: 12000 }, danmaku_uid_count: { value: 0 } },
         windows: { "7d": { metrics: { view_count: { available: true, delta: 300 } } } },
       }] : [],
     },
@@ -32,7 +32,7 @@ vi.mock("@/app/ranksData", () => ({
       platforms: {
         missevan: {
           categories: [
-            { key: "new", ranks: [{ key: "new_daily", items: [{ id: "22", name: "首页榜单剧", rank: 2, main_cv_text: "CV乙", view_count: 8800 }] }] },
+            { key: "new", ranks: [{ key: "new_daily", items: [{ id: "22", name: "首页榜单剧", rank: 2, main_cv_text: "CV乙", view_count: 8800, danmaku_uid_count: null }] }] },
             { key: "peak", ranks: [{ key: "peak", items: [{ name: "首页巅峰系列", type: "peak", rank: 1, drama_ids: ["33"], view_count: 9900, daily_view_delta: { available: true, delta: 100 } }] }] },
           ],
         },
@@ -141,7 +141,7 @@ test.each([
   }
 });
 
-test("home drama menus keep rank action order and start statistics only after a successful jump", async () => {
+test("home drama menus keep action order and allow a zero paid ID count", async () => {
   const user = userEvent.setup();
   const usageFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
   const props = renderHome();
@@ -158,6 +158,8 @@ test("home drama menus keep rank action order and start statistics only after a 
     "猫耳收听",
   ]);
   expect(within(menu).getByRole("menuitem", { name: /在猫耳打开/ })).toHaveTextContent("猫耳收听");
+  expect(within(menu).getByRole("menuitem", { name: "付费ID" })).not.toHaveAttribute("aria-disabled");
+  expect(within(menu).getByRole("menuitem", { name: "收益" })).not.toHaveAttribute("aria-disabled");
 
   await user.click(within(menu).getByRole("menuitem", { name: "付费ID" }));
   await waitFor(() => expect(props.onStartDramaPaidIdStatistics).toHaveBeenCalledWith("11", { platform: "missevan", source: "11payID" }));
@@ -171,6 +173,35 @@ test("home drama menus keep rank action order and start statistics only after a 
   await user.click(screen.getByRole("menuitem", { name: "收益" }));
   await waitFor(() => expect(props.onOpenSearchResult).toHaveBeenCalledTimes(2));
   expect(props.onStartRevenueEstimate).not.toHaveBeenCalled();
+});
+
+test("home gates ongoing statistics on the paid ID count and keeps rank shortcuts enabled", async () => {
+  const user = userEvent.setup();
+  vi.mocked(fetchOngoingData).mockResolvedValueOnce({
+    response: { ok: true, headers: { get: () => null } },
+    data: {
+      success: true,
+      items: [{ id: "11", name: "首页更新剧", metrics: { view_count: { value: 12000 }, danmaku_uid_count: { value: null } } }],
+    },
+  });
+  const props = renderHome();
+
+  await user.click(await screen.findByRole("button", { name: "首页更新剧更多操作" }));
+  for (const name of ["付费ID", "收益"]) {
+    const action = screen.getByRole("menuitem", { name });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(action);
+  }
+  expect(props.onOpenSearchResult).not.toHaveBeenCalled();
+  expect(props.onStartDramaPaidIdStatistics).not.toHaveBeenCalled();
+  expect(props.onStartRevenueEstimate).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+
+  const rankTrigger = screen.getByRole("button", { name: "首页榜单剧更多操作" });
+  await user.click(rankTrigger);
+  for (const name of ["付费ID", "收益"]) {
+    expect(screen.getByRole("menuitem", { name })).not.toHaveAttribute("aria-disabled");
+  }
 });
 
 test("home shows three rank carousels with platform icons and rank-specific actions", async () => {
@@ -261,4 +292,24 @@ test("home shows query history above weekly updates and refreshes from the share
 
   await user.click(screen.getByRole("button", { name: "刷新 付费ID" }));
   expect(onReplayHistoryEntry).toHaveBeenCalledWith(expect.objectContaining({ id: "home-history" }));
+});
+
+test("the pinned update appears above history, can be closed, and returns on the next visit", async () => {
+  const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    { ok: true, json: async () => ({ success: true, text: "今晚将更新数据库。" }) },
+  );
+  const props = { historyEntries: [{ id: "history", platform: "missevan", items: [] }] };
+  renderHome(props);
+  const notice = await screen.findByRole("status", { name: "首页置顶更新" });
+  expect(notice).toHaveTextContent("今晚将更新数据库。");
+  expect(notice.compareDocumentPosition(screen.getByText("查询历史")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await userEvent.click(within(notice).getByRole("button", { name: "关闭首页置顶更新" }));
+  expect(screen.queryByRole("status", { name: "首页置顶更新" })).not.toBeInTheDocument();
+
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  expect(await screen.findByRole("status", { name: "首页置顶更新" })).toBeInTheDocument();
+  cleanup();
+  renderHome(props);
+  expect(await screen.findByRole("status", { name: "首页置顶更新" })).toBeInTheDocument();
+  expect(fetcher.mock.calls.filter(([url]) => url === "/feedback/notices/home")).toHaveLength(3);
 });

@@ -90,3 +90,7 @@ export function isMemberEpisode(platform, episode) {
     || episode?.vip_free === "1"
   );
 }
+
+export function isEpisodePaymentUnknown(episode) {
+  return episode?.payment_status_unknown === true;
+}

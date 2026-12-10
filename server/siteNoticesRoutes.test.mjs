@@ -46,6 +46,27 @@ test("public and authenticated reads use memory; publishing is one SET and immed
   assert.deepEqual(h.calls.map(([command]) => command), ["GET", "SET"]);
 });
 
+test("the public home route returns only the active message and never exposes a disabled message", async (t) => {
+  const h = await setup(t);
+  const path = "/feedback/notices/home";
+  const initial = await h.request(path, { auth: false });
+  assert.deepEqual(initial.payload, { success: true, text: null });
+  assert.equal(initial.headers.get("cache-control"), "no-store");
+  const publish = (revision, enabled) => h.request("/admin/site-notices", {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, entries: [], pinnedUpdate: { enabled, text: "数据库已更新" } }),
+  });
+  const active = await publish("empty", true);
+  assert.equal(active.status, 200);
+  assert.deepEqual((await h.request(path, { auth: false })).payload, { success: true, text: "数据库已更新" });
+  assert.equal(Object.hasOwn((await h.request("/feedback/notices", { auth: false })).payload, "pinnedUpdate"), false);
+
+  const disabled = await publish(active.payload.revision, false);
+  assert.deepEqual((await h.request(path, { auth: false })).payload, { success: true, text: null });
+  assert.deepEqual(disabled.payload.pinnedUpdate, { enabled: false, text: "数据库已更新" });
+  assert.deepEqual(h.calls.map(([command]) => command), ["GET", "SET", "SET"]);
+});
+
 test("missing/wrong tokens and cross-origin requests cannot write or reload", async (t) => {
   const h = await setup(t);
   for (const [url, method] of [["/admin/site-notices", "GET"], ["/admin/site-notices", "PUT"], ["/admin/site-notices/reload", "POST"]]) {

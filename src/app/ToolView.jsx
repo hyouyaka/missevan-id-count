@@ -91,7 +91,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
+import { isEpisodePaymentUnknown, isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
 import { getRevenueEpisodesForDrama } from "../../shared/revenueEpisodeSelection.js";
 
 const RanksPanel = lazy(() =>
@@ -1831,7 +1831,7 @@ export function ToolView({ initialAppConfig }) {
           currentCard?.metrics_status || card?.metrics_status || "pending"
         );
         const completedMetrics = metricsStatus === "ready"
-          ? Object.fromEntries(["view_count", "subscription_num", "reward_num", "diamond_value", "pay_count", "member_listen_count"]
+          ? Object.fromEntries(["view_count", "subscription_num", "reward_num", "diamond_value", "pay_count", "member_listen_count", "details_unavailable"]
             .filter((field) => currentCard && Object.hasOwn(currentCard, field))
             .map((field) => [field, currentCard[field]]))
           : {};
@@ -2043,7 +2043,15 @@ export function ToolView({ initialAppConfig }) {
       });
     const nextDramas = importResult?.dramas || platformStatesRef.current[platform]?.dramas || [];
     const drama = nextDramas.find((item) => String(item?.drama?.id) === normalizedDramaId);
-    const episodes = Array.isArray(drama?.episodes?.episode) ? drama.episodes.episode : [];
+    if (!drama) {
+      toast.warning("剧集分集数据暂不可用。");
+      return;
+    }
+    const episodes = Array.isArray(drama.episodes?.episode) ? drama.episodes.episode : [];
+    if (episodes.some(isEpisodePaymentUnknown)) {
+      toast.warning("付费状态暂不可用");
+      return;
+    }
     const paidEpisodes = episodes.filter((episode) => isPaidEpisode(platform, episode) || isMemberEpisode(platform, episode));
 
     if (!paidEpisodes.length) {
@@ -2172,13 +2180,16 @@ export function ToolView({ initialAppConfig }) {
       const freshDetailsReady = new Promise((resolve) => { resolveFreshDetails = resolve; });
       updatePlatformState(platform, (state) => setManualSearchResultsState(state, [], { searchGeneration }));
       openSearchPlatform(platform);
-      void (async () => {
+      const cardsRequest = (async () => {
         const endpoint = platform === "manbo" ? "/manbo/getdramacards" : "/getdramacards";
         const body = platform === "manbo" ? { items: dramaIds.map((raw) => ({ raw })), suppressUsageLog: true } : { drama_ids: dramaIds, suppressUsageLog: true };
         const response = await fetch(buildVersionedUrl(endpoint, appConfigRef.current.frontendVersion), {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: cardsAbortController.signal,
         });
         const data = await parseVersionedJsonResponse(response);
+        return { response, data };
+      })();
+      void cardsRequest.then(async ({ response, data }) => {
         if (cardsAbortController.signal.aborted || replaySearchGenerationRef.current !== searchGeneration) return;
         const cards = Array.isArray(data?.results) ? data.results : [];
         if (response.ok && data?.success && cards.length) {
@@ -2195,7 +2206,7 @@ export function ToolView({ initialAppConfig }) {
             toast.warning("刷新未能加载任务卡片，已使用最新作品详情继续统计。");
           }
         }
-      })().catch(async (error) => {
+      }).catch(async (error) => {
         if (isAbortError(error)) return;
         await freshDetailsReady;
         if (!cardsAbortController.signal.aborted && replaySearchGenerationRef.current === searchGeneration && freshDramasForCards.length) {
@@ -2207,7 +2218,26 @@ export function ToolView({ initialAppConfig }) {
           replayCardsAbortControllerRef.current = null;
         }
       });
-      const refreshed = await fetchDramasByIds(platform, dramaIds, preparationAbortController.signal, { forceRefresh: true });
+      let refreshed = await fetchDramasByIds(platform, dramaIds, preparationAbortController.signal, { forceRefresh: true });
+      if (platform === "missevan" && !preparationAbortController.signal.aborted &&
+          !refreshed.some((result) => result?.accessDenied)) {
+        const failedIds = new Set(refreshed.filter((result) => !result?.success || !result?.drama)
+          .map((result) => String(result.id)));
+        if (failedIds.size) {
+          const cardResult = await cardsRequest.catch(() => null);
+          const retryCards = (cardResult?.response?.ok && Array.isArray(cardResult.data?.results) ? cardResult.data.results : [])
+            .filter((card) => failedIds.has(String(card.id)) && Number(card.sound_id) > 0);
+          if (retryCards.length && !preparationAbortController.signal.aborted &&
+              replaySearchGenerationRef.current === searchGeneration) {
+            const retries = await fetchDramasByIds(platform, retryCards.map((card) => card.id), preparationAbortController.signal, {
+              forceRefresh: true,
+              searchResults: retryCards,
+            });
+            const retriesById = new Map(retries.map((result) => [String(result.id), result]));
+            refreshed = refreshed.map((result) => retriesById.get(String(result.id)) ?? result);
+          }
+        }
+      }
       if (preparationAbortController.signal.aborted || replayPreparationAbortControllerRef.current !== preparationAbortController) {
         return;
       }
@@ -2239,6 +2269,10 @@ export function ToolView({ initialAppConfig }) {
         return;
       }
       if (replay.operation === "paid_id") {
+        if (freshDramas.some((drama) => drama.episodes?.episode?.some(isEpisodePaymentUnknown))) {
+          toast.warning("付费状态暂不可用");
+          return;
+        }
         const selectedPaidEpisodes = freshDramas.flatMap((drama) => (drama?.episodes?.episode || [])
           .filter((episode) => isPaidEpisode(platform, episode) || isMemberEpisode(platform, episode))
           .map((episode) => ({

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRightIcon,
+  BellIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
   ChevronRightIcon,
@@ -15,6 +16,7 @@ import {
   StarIcon,
   TrendingUpIcon,
   UserSearchIcon,
+  XIcon,
 } from "lucide-react";
 
 import {
@@ -31,6 +33,7 @@ import { DramaMetricsPreview } from "@/app/DramaMetricsPreview";
 import { PlatformDramaLink, PlatformGlyph, PlatformTabLabel } from "@/app/platformTabLabel";
 import { RankWatermark } from "@/app/RankBadge";
 import { StatsHistoryList } from "@/app/StatsHistoryList";
+import { requestPinnedHomeUpdate } from "@/app/siteNoticesClient";
 import { fetchRanksData, getCachedRanksData, resolveRankRefreshAt } from "@/app/ranksData";
 import {
   fetchRankTrendAvailabilityData,
@@ -385,6 +388,7 @@ function OngoingMiniItem({
   handleVersionResponse,
 }) {
   const coverUrl = buildProxyImageUrl(item?.cover);
+  const paidIdCountAvailable = Number.isFinite(item?.metrics?.danmaku_uid_count?.value);
   const { currentText, deltaText } = getOngoingMetricDisplay({
     currentValue: getViewCountValue(item),
     metricKey: "view_count",
@@ -457,7 +461,7 @@ function OngoingMiniItem({
             openSearchResult={openSearchResult}
             favoriteKeys={favoriteKeys}
             favoriteActionsDisabled={favoriteActionsDisabled}
-            statisticsActionsDisabled={statisticsActionsDisabled}
+            statisticsActionsDisabled={statisticsActionsDisabled || !paidIdCountAvailable}
             onToggleFavorite={onToggleFavorite}
             onAddCompareItem={onAddCompareItem}
             onStartDramaPaidIdStatistics={onStartDramaPaidIdStatistics}
@@ -917,6 +921,53 @@ function HomeRankCard({
   );
 }
 
+function PinnedHomeUpdate() {
+  const [text, setText] = useState(null);
+  useEffect(() => {
+    let controller;
+    function load() {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      void requestPinnedHomeUpdate(signal).then((value) => {
+        if (!signal.aborted) setText(value);
+      }).catch(() => {});
+    }
+    function restore(event) {
+      if (event.persisted) {
+        setText(null);
+        load();
+      }
+    }
+    load();
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("pageshow", restore);
+      controller?.abort();
+    };
+  }, []);
+
+  if (!text) return null;
+  return (
+    <Alert variant="warm" role="status" aria-label="首页置顶更新" className="min-w-0 pr-14">
+      <BellIcon aria-hidden="true" />
+      <AlertDescription className="min-w-0 whitespace-pre-wrap text-inherit [overflow-wrap:anywhere]">
+        <p>{text}</p>
+      </AlertDescription>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="absolute right-1 top-1 text-inherit hover:bg-background/65 hover:text-inherit"
+        aria-label="关闭首页置顶更新"
+        onClick={() => setText(null)}
+      >
+        <XIcon aria-hidden="true" />
+      </Button>
+    </Alert>
+  );
+}
+
 export function HomeView({
   frontendVersion = "0.0.0",
   handleVersionResponse,
@@ -1191,6 +1242,7 @@ export function HomeView({
   return (
     <div className="home-editorial" aria-busy={isLoading}>
       <div className="home-editorial-history">
+        <PinnedHomeUpdate />
         <StatsHistoryList
           entries={historyEntries}
           onDeleteHistoryEntry={onDeleteHistoryEntry}

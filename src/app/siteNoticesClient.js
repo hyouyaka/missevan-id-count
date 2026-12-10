@@ -6,3 +6,14 @@ export async function requestNotices(url, options = {}) {
   }
   return payload;
 }
+
+export async function requestPinnedHomeUpdate(signal) {
+  const response = await fetch("/feedback/notices/home", {
+    cache: "no-store",
+    credentials: "omit",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+  });
+  if (!response.ok) return null;
+  const payload = await response.json();
+  return payload?.success && typeof payload.text === "string" ? payload.text : null;
+}

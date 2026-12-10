@@ -38,7 +38,7 @@ import { useStatsTaskRun } from "@/app/useStatsTaskRun";
 import { useToolNavigation } from "@/app/useToolNavigation";
 import { useSearchCardMetrics } from "@/app/useSearchCardMetrics";
 import { canParseShareUrl, decryptShareUrl, extractResolvedId } from "@/utils/manboCrypto";
-import { isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
+import { isEpisodePaymentUnknown, isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
 
 const searchPlatforms = [
   { key: "missevan", label: "猫耳" },
@@ -527,7 +527,12 @@ export function DesktopStatisticsView({ initialAppConfig }) {
     const target = String(dramaId);
     if (!imported.importedIds.includes(target)) return;
     const drama = (imported.dramas || []).find((item) => String(item?.drama?.id) === target);
-    const paidEpisodes = (drama?.episodes?.episode || [])
+    const importedEpisodes = drama?.episodes?.episode || [];
+    if (importedEpisodes.some(isEpisodePaymentUnknown)) {
+      toast.warning("付费状态暂不可用");
+      return;
+    }
+    const paidEpisodes = importedEpisodes
       .filter((episode) => isPaidEpisode(activePlatform, episode) || isMemberEpisode(activePlatform, episode));
     const episodes = paidEpisodes.map((episode) => ({
       drama_id: target,

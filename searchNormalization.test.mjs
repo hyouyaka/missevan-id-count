@@ -161,7 +161,7 @@ test("Missevan alias matching preserves title priority and supports records with
   }
 });
 
-test("loaded Missevan aliases match unified search and suggestions without external API calls", async () => {
+test("the active Missevan library supplies search aliases and ordered playback fallbacks", async () => {
   const script = `
     import assert from "node:assert/strict";
     import { createHash } from "node:crypto";
@@ -176,6 +176,11 @@ test("loaded Missevan aliases match unified search and suggestions without exter
         102: { dramaId: 102, title: "旧的作品", aliases: [] },
         103: { dramaId: 103, title: "另一部作品", aliases: ["囂張的故事"] },
         104: { dramaId: 104, title: "磕CP" },
+        105: { dramaId: 105, title: "备用播放量", soundIds: [11, 12, 13, 14] },
+        106: { dramaId: 106, title: "备用播放量不可用", soundIds: [21, 22, 23, 24] },
+        110: { dramaId: 110, title: "完整备用分集", soundIds: [41, 42] },
+        111: { dramaId: 111, title: "不完整备用分集", soundIds: [51, 52] },
+        112: { dramaId: 112, title: "部分备用分集付费状态未知", soundIds: [61, 62, 63] },
       }),
       "manbo:info:v2": JSON.stringify({ records: [] }),
       "cvid-map:v1": JSON.stringify([]),
@@ -189,9 +194,49 @@ test("loaded Missevan aliases match unified search and suggestions without exter
       });
     }
     let externalCalls = 0;
+    const playbackCalls = [];
+    let playbackEnabled = false;
     console.log = console.error = () => {};
     globalThis.fetch = async (url, options = {}) => {
       if (String(url).startsWith("http://127.0.0.1:")) return nativeFetch(url, options);
+      if (playbackEnabled && new URL(url).hostname === "www.missevan.com") {
+        const request = new URL(url);
+        const dramaId = Number(request.searchParams.get("drama_id"));
+        const soundId = Number(request.searchParams.get("sound_id"));
+        const dramaResponse = (id, view_count, episodes = []) => Response.json({
+          success: true, info: {
+            drama: { id, view_count, subscription_num: 999, updated_at: "2026-12-10" },
+            episodes: { episode: episodes },
+            sound: { view_count: 999 },
+          },
+        });
+        if (request.pathname === "/dramaapi/getdrama") {
+          playbackCalls.push(dramaId);
+          if (dramaId === 108) return dramaResponse(108, 20);
+          if (dramaId === 109) return dramaResponse(109, null, [{ sound_id: 31, need_pay: 1 }]);
+          return Response.json({ success: false });
+        }
+        if (request.pathname === "/dramaapi/getdramabysound") {
+          playbackCalls.push(soundId);
+          if (soundId === 11) return dramaResponse(999, 123);
+          if (soundId === 12) return dramaResponse(105, null);
+          if (soundId === 13) return dramaResponse(105, 0);
+          if (soundId === 24) return dramaResponse(106, 123);
+          if (soundId === 31) return dramaResponse(109, 500);
+          if (soundId === 41) return dramaResponse(110, null, [
+            { sound_id: 41, price: 10 }, { sound_id: 42, vip_free: 1 },
+          ]);
+          if (soundId === 51) return dramaResponse(111, 30, [{ sound_id: 51, need_pay: 1 }]);
+          if (soundId === 61) return dramaResponse(112, 30, [
+            { sound_id: 61, need_pay: 0 }, { sound_id: 62, price: 0 }, { sound_id: 63 },
+          ]);
+          return Response.json({ success: false });
+        }
+        if (request.pathname === "/reward/drama-reward-detail") {
+          playbackCalls.push("reward");
+          return Response.json({ info: { reward_num: 1 } });
+        }
+      }
       if (String(url) !== "https://redis.test") {
         externalCalls++;
         throw new Error("Unexpected external API call");
@@ -203,6 +248,7 @@ test("loaded Missevan aliases match unified search and suggestions without exter
       throw new Error("Unexpected Redis command: " + command);
     };
     const { startServer } = await import("./server.js");
+    const { isPaidEpisode, isMemberEpisode } = await import("./shared/episodeRules.js");
     const server = await startServer(0, { host: "127.0.0.1" });
     const origin = "http://127.0.0.1:" + server.address().port;
     try {
@@ -244,6 +290,59 @@ test("loaded Missevan aliases match unified search and suggestions without exter
         }
       }
       assert.equal(externalCalls, 0);
+      playbackEnabled = true;
+      const fetchMetrics = (id, soundId) => nativeFetch(origin + "/search-card-metrics", {
+        method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: "missevan", id, soundId }),
+      });
+      const recovered = await fetchMetrics(105, 11);
+      assert.equal(recovered.status, 200);
+      const fallback = await recovered.json();
+      assert.deepEqual(fallback.metrics, { view_count: 0, subscription_num: null, reward_num: null });
+      assert.equal(fallback.details_unavailable, true);
+      assert.deepEqual(fallback.card_patch, {});
+      assert.deepEqual(playbackCalls.splice(0), [105, 11, 12, 13]);
+      const getDetails = await nativeFetch(origin + "/getdramas", {
+        method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ drama_ids: [105, 108, 109, 110, 111, 112], sound_id_map: { 105: 13, 110: 41, 111: 51, 112: 61 } }),
+      });
+      const [unavailable, complete, lackingPlayback, bySound, partial, unknownPayment] = await getDetails.json();
+      assert.equal(unavailable.success, false);
+      assert.equal(complete.info.drama.view_count, 20);
+      assert.equal(lackingPlayback.info.drama.view_count, null);
+      assert.equal(lackingPlayback.info.episodes.episode[0].sound_id, 31);
+      assert.equal(bySound.info.drama.view_count, null);
+      const [paid, member] = bySound.info.episodes.episode;
+      assert.equal(paid.sound_id, 41);
+      assert.equal(isPaidEpisode("missevan", paid), true);
+      assert.equal(member.sound_id, 42);
+      assert.equal(isMemberEpisode("missevan", member), true);
+      assert.equal(paid.payment_status_unknown, undefined);
+      assert.equal(member.payment_status_unknown, undefined);
+      assert.equal(partial.success, false);
+      assert.equal(unknownPayment.success, true);
+      assert.deepEqual(unknownPayment.info.episodes.episode.map(({ sound_id, need_pay, price, payment_status_unknown }) =>
+        [sound_id, need_pay, price, payment_status_unknown]), [
+        [61, 0, null, undefined], [62, null, 0, true], [63, null, null, true],
+      ]);
+      assert.deepEqual(playbackCalls.splice(0), [105, 13, 108, 109, 110, 41, 111, 51, 112, 61]);
+      const recoveredPlayback = await fetchMetrics(109, 31);
+      assert.deepEqual((await recoveredPlayback.json()).metrics,
+        { view_count: 500, subscription_num: null, reward_num: null });
+      assert.deepEqual(playbackCalls.splice(0), [109, 31]);
+      const ordinaryMetrics = await fetchMetrics(108);
+      const ordinary = await ordinaryMetrics.json();
+      assert.deepEqual(ordinary.metrics, { view_count: 20, subscription_num: 999, reward_num: 1 });
+      assert.equal(ordinary.details_unavailable, undefined);
+      assert.deepEqual(playbackCalls.splice(0), [108, "reward"]);
+      const completeFallback = await fetchMetrics(112, 61);
+      assert.equal((await completeFallback.json()).details_unavailable, undefined);
+      assert.deepEqual(playbackCalls.splice(0), [112, 61]);
+      const exhausted = await fetchMetrics(106, 24);
+      assert.equal(exhausted.status, 502);
+      assert.deepEqual(playbackCalls.splice(0), [106, 21, 22, 23]);
+      assert.equal((await fetchMetrics(107)).status, 502);
+      assert.deepEqual(playbackCalls, [107]);
     } finally {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));

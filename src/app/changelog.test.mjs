@@ -60,12 +60,24 @@ test("getShouldAutoOpenChangelog tolerates unavailable storage", () => {
   assert.doesNotThrow(() => markChangelogVersionSeen("1.5.5", blockedStorage));
 });
 
-test("package version is 1.9.0", () => {
-  assert.equal(packageJson.version, "1.9.0");
+test("package and lockfile versions match the latest release", () => {
+  const lockfile = JSON.parse(readFileSync(new URL("../../package-lock.json", import.meta.url), "utf8"));
+  assert.equal(packageJson.version, "1.9.1");
+  assert.equal(lockfile.version, packageJson.version);
+  assert.equal(lockfile.packages[""].version, packageJson.version);
 });
 
-test("latest changelog contains the 1.9.0 CV rankings and ongoing updates", () => {
+test("latest changelog contains the 1.9.1 playback update", () => {
   assert.deepEqual(CHANGELOG_ENTRIES[0], {
+    version: "1.9.1",
+    changes: [
+      "针对最近因技术原因下架的剧集，会暂缓归档并尝试获取最新播放量。（付费ID及其他数据在恢复上架前暂不可用）",
+    ],
+  });
+});
+
+test("changelog keeps the approved 1.9.0 updates", () => {
+  assert.deepEqual(CHANGELOG_ENTRIES.find((item) => item.version === "1.9.0"), {
     version: "1.9.0",
     changes: [
       "独立CV榜分类，新增播放量和勤劳榜的双平台汇总榜单，新增搭档榜",

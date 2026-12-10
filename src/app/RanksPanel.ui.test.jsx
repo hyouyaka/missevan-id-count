@@ -168,6 +168,22 @@ test("single-rank views log daily and weekly separately and deduplicate repeat v
   expect(getUsageLogEntries("ranks")).toHaveLength(3);
 });
 
+test("daily rank cards distinguish unavailable, zero, and skipped paid IDs", () => {
+  mockRanksLayout(651);
+  const { items } = testState.payload.platforms.missevan.categories[0].ranks[0];
+  items[0].danmaku_uid_count = null;
+  items.push(
+    { ...items[0], rank: 2, id: 102, name: "付费 ID 为零", danmaku_uid_count: 0 },
+    { ...items[0], rank: 3, id: 103, name: "跳过抓取的作品", danmaku_uid_count_skipped: true },
+  );
+  render(<RanksPanel routeState={{ view: "ranks", platform: "missevan", category: "new", rank: "new_daily" }} />);
+
+  expect(screen.getByLabelText("付费集弹幕ID数: 暂无数据")).toHaveTextContent("暂无数据");
+  expect(screen.getByLabelText("付费集弹幕ID数: 0")).toHaveTextContent("0");
+  expect(screen.getByText("跳过抓取的作品")).toBeInTheDocument();
+  expect(screen.getAllByLabelText(/^付费集弹幕ID数:/)).toHaveLength(2);
+});
+
 test.each([false, true])("CV view logs match the visible scope (wide=%s)", async (wide) => {
   mockRanksLayout(wide ? 984 : 651);
   const user = userEvent.setup();

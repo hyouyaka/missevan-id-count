@@ -223,6 +223,7 @@
   --contrast-cool-soft: oklch(0.95 0.035 255);
   --contrast-warm: oklch(0.62 0.16 38);
   --contrast-warm-soft: oklch(0.95 0.035 38);
+  --contrast-warm-text: oklch(0.50 0.14 38);
   --accent-cool: oklch(0.55 0.19 255);
   --accent-cool-foreground: oklch(0.99 0.004 255);
   --accent-cool-soft: color-mix(in oklch, var(--accent-cool) 12%, var(--background));
@@ -409,6 +410,8 @@ body {
 
 .home-editorial-history {
   margin-bottom: clamp(-3rem, -3.333vw, -1.5rem);
+  display: grid;
+  gap: 0.75rem;
 }
 
 .home-editorial-section-header {

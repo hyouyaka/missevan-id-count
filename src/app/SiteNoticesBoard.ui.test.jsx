@@ -10,8 +10,15 @@ const populated = { ...empty, revision: "published", entries: [
   { id: "newer", date: "2026-11-02", title: "剧集资料缺失", body: "正在**核对来源**。" },
 ] };
 const response = (payload = empty, status = 200) => ({ ok: status === 200, status, json: async () => payload });
-beforeEach(() => { vi.spyOn(globalThis, "fetch").mockResolvedValue(response()); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
+beforeEach(() => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(response());
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 async function login(user) {
   await user.type(screen.getByLabelText("管理员令牌"), "admin-secret");
   await user.click(screen.getByRole("button", { name: "验证并编辑" }));
@@ -52,6 +59,37 @@ test("standalone manager initially shows only a token form and makes no log requ
   expect(screen.getByLabelText("管理员令牌")).toHaveAttribute("type", "password");
   expect(screen.queryByRole("button", { name: "添加日志" })).not.toBeInTheDocument();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test("the manager can publish a pinned home update and disable it while retaining the text", async () => {
+  let latest = empty;
+  const requests = [];
+  fetch.mockImplementation(async (_url, options) => {
+    if (options.method === "PUT") {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      latest = { ...empty, ...body, revision: `revision-${requests.length}` };
+    }
+    return response(latest);
+  });
+  const user = userEvent.setup();
+  render(<AdminUpdatesView />);
+  await login(user);
+  const toggle = screen.getByRole("switch", { name: "在首页显示" });
+  expect(toggle).not.toBeChecked();
+  await user.click(toggle);
+  await user.type(screen.getByLabelText("显示内容"), "数据库已更新");
+  await user.click(screen.getByRole("button", { name: "发布更新" }));
+  await waitFor(() => expect(requests).toEqual([
+    { revision: "empty", entries: [], pinnedUpdate: { enabled: true, text: "数据库已更新" } },
+  ]));
+
+  await user.click(toggle);
+  await user.click(screen.getByRole("button", { name: "发布更新" }));
+  await waitFor(() => expect(requests[1]).toEqual(
+    { revision: "revision-1", entries: [], pinnedUpdate: { enabled: false, text: "数据库已更新" } },
+  ));
+  expect(screen.getByLabelText("显示内容")).toHaveValue("数据库已更新");
 });
 
 test("manager can publish title-free posts, edit and delete without persisting the token", async () => {

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { normalizeStatsHistoryReplay, resolveIdStatisticsSource, selectDramaEpisodesByMode } from "./app-utils.js";
-import { isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
+import { isEpisodePaymentUnknown, isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
 
 function readSourceIfExists(relativeUrl) {
   const url = new URL(relativeUrl, import.meta.url);
@@ -3843,8 +3843,8 @@ test("rank drama cards use responsive actions, plain IDs, compact metrics, and s
   assert.match(cardSource, /size-24/);
   assert.match(cardSource, /<PlatformIdIcon[\s\S]*\{detailIdText\}/);
   assert.doesNotMatch(cardSource, /displayId=\{detailIdText\}/);
-  assert.match(cardSource, /\["付费集弹幕ID数", "购买人数\/收听人数"\]\.includes\(metric\.label\) \? formatPlainNumber\(rawValue\) : formatRankCardMetricValue\(rawValue\)/);
-  assert.match(cardSource, /aria-label=\{`\$\{metric\.label\}: \$\{formatPlainNumber\(rawValue\)\}`\}/);
+  assert.match(cardSource, /\["付费集弹幕ID数", "购买人数\/收听人数"\]\.includes\(metric\.label\) \? metric\.value : formatRankCardMetricValue\(rawValue\)/);
+  assert.match(cardSource, /const metricLabel = `\$\{metric\.label\}: \$\{metric\.value\}`;[\s\S]*aria-label=\{metricLabel\}/);
   assert.match(ranksPanelSource, /const \[mode, setMode\] = useState\(peak \? "more-icon" : "more-only"\)/);
   assert.match(ranksPanelSource, /if \(typeof ResizeObserver === "undefined"\)/);
   assert.match(ranksPanelSource, /new ResizeObserver\(measure\)/);
@@ -4916,7 +4916,7 @@ test("stats task errors parse backend JSON messages before throwing", () => {
 
 test("rank cards and metric trends handle skipped paid ID capture explicitly", () => {
   assert.match(rankMetricUtilsSource, /String\(value \?\? ""\)\.trim\(\) === SKIPPED_DANMAKU_METRIC_VALUE/);
-  assert.match(ranksPanelSource, /!isSkippedDanmakuMetricValue\(item\.danmaku_uid_count\)/);
+  assert.match(ranksPanelSource, /item\.danmaku_uid_count_skipped \|\| isSkippedDanmakuMetricValue\(item\.danmaku_uid_count\)/);
   assert.match(ranksTrendUtilsSource, /currentCaptureSkipped[\s\S]*?toValue = currentCaptureSkipped \? null : normalizeFiniteNumber\(latestMetricValue\)/);
   assert.match(
     rankTrendUiSource,
@@ -5086,7 +5086,7 @@ test("history refresh includes new paid episodes only for whole-paid statistics 
         : buildReplay("id", originalEpisodes, source);
       const calls = [];
       const context = {
-        AbortController, normalizeStatsHistoryReplay, isPaidEpisode, isMemberEpisode,
+        AbortController, normalizeStatsHistoryReplay, isPaidEpisode, isMemberEpisode, isEpisodePaymentUnknown,
         replayPreparingRef: { current: new Set() }, setReplayPreparingEntryIds: () => {}, isAnyBackgroundTaskRunning: () => false,
         replayPreparationAbortControllerRef: { current: null }, replayCardsAbortControllerRef: { current: null }, replaySearchGenerationRef: { current: 0 },
         updatePlatformState: () => {}, openSearchPlatform: () => {}, updateReplaySearch: () => {},
@@ -5130,7 +5130,7 @@ test("desktop paid-ID action excludes selected free episodes and other dramas on
         { drama: { id: "99", name: "其他作品" }, episodes: { episode: [{ sound_id: "other", price: 10, selected: true }] } }];
       const calls = [];
       const action = runInNewContext("(" + actionSource + ")", {
-        activePlatform: platform, isPaidEpisode, isMemberEpisode,
+        activePlatform: platform, isPaidEpisode, isMemberEpisode, isEpisodePaymentUnknown,
         addDramas: async (ids, options) => {
           selectDramaEpisodesByMode(dramas, ids, { mode: options.selectMode, checked: true,
             isSelectableEpisode: (episode) => isPaidEpisode(platform, episode) || isMemberEpisode(platform, episode) });
@@ -5152,7 +5152,7 @@ test("desktop paid-ID action excludes selected free episodes and other dramas on
     let warning = "";
     let started = false;
     const action = runInNewContext("(" + actionSource + ")", {
-      activePlatform: platform, isPaidEpisode, isMemberEpisode,
+      activePlatform: platform, isPaidEpisode, isMemberEpisode, isEpisodePaymentUnknown,
       addDramas: async () => ({ importedIds: ["42"], dramas: [{ drama: { id: "42" }, episodes: { episode: [{ sound_id: "free", selected: true }] } }] }),
       runStats: () => { started = true; }, toast: { warning: (message) => { warning = message; } },
     });
@@ -5160,4 +5160,16 @@ test("desktop paid-ID action excludes selected free episodes and other dramas on
     assert.equal(started, false);
     assert.equal(warning, "没有可统计的付费分集。");
   }
+  const warnings = [];
+  const action = runInNewContext("(" + actionSource + ")", {
+    activePlatform: "missevan", isPaidEpisode, isMemberEpisode, isEpisodePaymentUnknown,
+    addDramas: async () => ({ importedIds: ["42"], dramas: [{
+      drama: { id: "42" },
+      episodes: { episode: [{ sound_id: "paid", need_pay: 1 }, { sound_id: "unknown", payment_status_unknown: true }] },
+    }] }),
+    runStats: () => assert.fail("mixed payment status must not start a whole-work statistics task"),
+    toast: { warning: (message) => warnings.push(message) },
+  });
+  await action("42");
+  assert.deepEqual(warnings, ["付费状态暂不可用"]);
 });

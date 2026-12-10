@@ -1053,7 +1053,7 @@ test("rank response reads legacy, object and mixed Missevan rank items", async (
         name: `测试剧集 ${index + 1}`,
         view_count: 1000 + index,
         subscription_num: 100 + index,
-        danmaku_uid_count: index >= 30 ? "  无需抓取  " : index,
+        danmaku_uid_count: index >= 30 ? "  无需抓取  " : index === 1 ? null : index,
       },
     ]));
     const formats = [
@@ -1080,9 +1080,13 @@ test("rank response reads legacy, object and mixed Missevan rank items", async (
         assert.equal(rank.items.length, itemCount);
         assert.equal(rank.items.at(-1).rank, itemCount);
         assert.equal(rank.items.at(-1).id, 10000 + itemCount - 1);
+        assert.equal(rank.items[0].danmaku_uid_count, 0);
+        assert.equal(rank.items[1].danmaku_uid_count, null);
+        assert.equal(rank.items[1].danmaku_uid_count_skipped, undefined);
         assert.equal(rank.items[29].danmaku_uid_count, 29);
         if (itemCount === 50) {
           assert.equal(rank.items[30].danmaku_uid_count, null);
+          assert.equal(rank.items[30].danmaku_uid_count_skipped, true);
           assert.equal(rank.items[49].danmaku_uid_count, null);
         }
       });

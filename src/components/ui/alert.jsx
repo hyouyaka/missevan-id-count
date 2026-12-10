@@ -9,6 +9,8 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: "border-[color-mix(in_oklch,var(--primary)_18%,transparent)] bg-[var(--surface-alert)] text-card-foreground",
+        warm:
+          "border-[var(--border-warm)] bg-[var(--contrast-warm-soft)] text-[var(--contrast-warm-text)]",
         destructive:
           "border-[var(--border-warm)] bg-[var(--surface-destructive)] text-destructive *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current",
       },

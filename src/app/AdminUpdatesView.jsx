@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeftIcon, LightbulbIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
-import { SITE_NOTICE_LIMITS, normalizeSiteNoticeEntries } from "../../shared/siteNotices.js";
+import { SITE_NOTICE_LIMITS, normalizePinnedHomeUpdate, normalizeSiteNoticeEntries } from "../../shared/siteNotices.js";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -10,6 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { SiteNoticesFeed } from "@/app/SiteNoticesFeed";
 import { requestNotices } from "@/app/siteNoticesClient";
 
@@ -27,7 +28,11 @@ export default function AdminUpdatesView() {
   }, []);
   function acceptSnapshot(value) {
     setSnapshot(value);
-    setDraft({ revision: value.revision, entries: value.entries.map((entry) => ({ ...entry })) });
+    setDraft({
+      revision: value.revision,
+      entries: value.entries.map((entry) => ({ ...entry })),
+      pinnedUpdate: normalizePinnedHomeUpdate(value.pinnedUpdate),
+    });
     setError("");
   }
   async function load(reload = false) {
@@ -44,6 +49,9 @@ export default function AdminUpdatesView() {
   function changeEntry(id, patch) {
     setDraft((current) => ({ ...current, entries: current.entries.map((entry) => entry.id === id ? { ...entry, ...patch } : entry) }));
   }
+  function changePinnedUpdate(patch) {
+    setDraft((current) => ({ ...current, pinnedUpdate: { ...current.pinnedUpdate, ...patch } }));
+  }
   function addEntry() {
     const today = new Date();
     const date = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
@@ -53,16 +61,20 @@ export default function AdminUpdatesView() {
     event.preventDefault();
     if (busy) return;
     let entries;
-    try { entries = normalizeSiteNoticeEntries(draft.entries); }
+    let pinnedUpdate;
+    try {
+      entries = normalizeSiteNoticeEntries(draft.entries);
+      pinnedUpdate = normalizePinnedHomeUpdate(draft.pinnedUpdate);
+    }
     catch (failure) { setError(failure.message); return; }
     setBusy(true);
     setError("");
     try {
       acceptSnapshot(await requestNotices("/admin/site-notices", {
         method: "PUT", headers: { Authorization: `Bearer ${token.trim()}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ revision: draft.revision, entries }),
+        body: JSON.stringify({ revision: draft.revision, entries, pinnedUpdate }),
       }));
-      toast.success("管理员日志已发布。");
+      toast.success("更新已发布。");
     } catch (failure) { setError(failure.message || "发布失败，草稿已保留。"); }
     finally { setBusy(false); }
   }
@@ -107,6 +119,29 @@ export default function AdminUpdatesView() {
             <p className="text-xs leading-5 text-muted-foreground">使用 ADMIN_CACHE_REFRESH_TOKEN 验证。令牌仅用于本次编辑，不会保存在浏览器中；读取异常时可从存储重新载入。</p>
           </form> : <form onSubmit={publish} className="flex min-w-0 flex-col gap-4">
             <p className="text-xs leading-5 text-muted-foreground">直接写下更新内容，点击发布后生效。未发布的修改仅保留在当前页面，离开或退出编辑会丢弃。</p>
+            <fieldset disabled={busy} className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/70 p-3">
+              <legend className="px-1 text-sm font-medium">首页置顶更新</legend>
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="pinned-home-update-enabled" className="text-sm">在首页显示</label>
+                <Switch
+                  id="pinned-home-update-enabled"
+                  checked={draft.pinnedUpdate.enabled}
+                  onCheckedChange={(enabled) => changePinnedUpdate({ enabled })}
+                  disabled={busy}
+                />
+              </div>
+              <label className="flex min-w-0 flex-col gap-1.5 text-sm">
+                显示内容
+                <textarea
+                  className="w-full min-w-0 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm leading-6 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  rows={3}
+                  maxLength={SITE_NOTICE_LIMITS.pinnedUpdate}
+                  required={draft.pinnedUpdate.enabled}
+                  value={draft.pinnedUpdate.text}
+                  onChange={(event) => changePinnedUpdate({ text: event.target.value })}
+                />
+              </label>
+            </fieldset>
             <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
               <legend className="sr-only">日志记录</legend>
               <Button type="button" variant="outline" className="self-start" disabled={draft.entries.length >= SITE_NOTICE_LIMITS.entries} onClick={addEntry}><PlusIcon aria-hidden="true" data-icon="inline-start" />添加日志</Button>

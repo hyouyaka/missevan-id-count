@@ -1,4 +1,16 @@
-export const SITE_NOTICE_LIMITS = Object.freeze({ entries: 100, title: 120, body: 6000, total: 120000 });
+export const SITE_NOTICE_LIMITS = Object.freeze({ entries: 100, title: 120, body: 6000, total: 120000, pinnedUpdate: 600 });
+
+export function normalizePinnedHomeUpdate(update = { enabled: false, text: "" }) {
+  if (typeof update?.enabled !== "boolean" || typeof update.text !== "string") {
+    throw new Error("首页置顶更新格式无效。");
+  }
+  const text = update.text.replace(/\r\n?/g, "\n").trim();
+  if (text.length > SITE_NOTICE_LIMITS.pinnedUpdate) {
+    throw new Error(`首页置顶更新最多 ${SITE_NOTICE_LIMITS.pinnedUpdate} 个字符。`);
+  }
+  if (update.enabled && !text) throw new Error("开启首页置顶更新时，请填写显示内容。");
+  return { enabled: update.enabled, text };
+}
 
 export function normalizeSiteNoticeEntries(entries) {
   if (!Array.isArray(entries) || entries.length > SITE_NOTICE_LIMITS.entries) {

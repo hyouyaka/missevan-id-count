@@ -287,6 +287,11 @@ test("resolveIdStatisticsSource marks only one drama's complete paid episode set
     ]),
     "12345payID"
   );
+  dramas[0].episodes.episode[2].payment_status_unknown = true;
+  assert.equal(resolve([
+    { drama_id: "12345", sound_id: 101 },
+    { drama_id: "12345", sound_id: 102 },
+  ]), "search");
   assert.equal(resolve([{ drama_id: "12345", sound_id: 101 }]), "search");
   assert.equal(
     resolve([

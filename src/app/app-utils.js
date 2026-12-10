@@ -4,7 +4,7 @@ import {
   normalizeSearchText,
   parseMissevanInputToken,
 } from "../../shared/searchUtils.js";
-import { isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
+import { isEpisodePaymentUnknown, isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
 import {
   aggregateRevenueFinancials,
   getSummaryRevenueMode as getSharedSummaryRevenueMode,
@@ -1129,6 +1129,7 @@ export function resolveIdStatisticsSource({
       .filter(Boolean)
   );
   const isCompletePaidSelection =
+    !episodes.some(isEpisodePaymentUnknown) &&
     paidEpisodeIds.size > 0 &&
     selectedEpisodeIds.size === paidEpisodeIds.size &&
     Array.from(selectedEpisodeIds).every((soundId) =>

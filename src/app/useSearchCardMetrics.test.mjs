@@ -103,6 +103,26 @@ test("a stale search-card response cannot overwrite the next search generation",
   assert.deepEqual(nextState.searchPageCache[0], nextState.searchResults);
 });
 
+test("the latest metrics flag disables and then restores detail actions in both result stores", async () => {
+  let unavailable = true;
+  const harness = createControllerHarness({
+    requestSearchCardMetrics: async () => ({
+      response: createResponse(true),
+      payload: { success: true, metrics: { view_count: 123 }, ...(unavailable ? { details_unavailable: true } : {}) },
+    }),
+  });
+  await harness.controller.startRefresh("missevan", harness.getPlatformState().searchResults, 1, "search").promise;
+  let state = harness.getPlatformState();
+  assert.equal(state.searchResults[0].details_unavailable, true);
+  assert.equal(state.searchPageCache[0][0].details_unavailable, true);
+
+  unavailable = false;
+  await harness.controller.retrySearchCardMetrics(state.searchResults[0]).promise;
+  state = harness.getPlatformState();
+  assert.equal(state.searchResults[0].details_unavailable, false);
+  assert.equal(state.searchPageCache[0][0].details_unavailable, false);
+});
+
 test("terminal metric failures clear stale fields in both platform result stores", async () => {
   for (const platform of ["missevan", "manbo"]) {
     const staleItem = {

@@ -199,6 +199,8 @@ export function createSearchCardMetricsController(initialOptions = {}) {
           patchSearchMetricItem(platform, item.id, (currentItem) => ({
             ...(payload.metrics || {}),
             ...mergeFields(currentItem, payload.card_patch),
+            ...(payload.details_unavailable || currentItem.details_unavailable
+              ? { details_unavailable: payload.details_unavailable === true } : {}),
             metrics_status: "ready",
             metrics_error_code: "",
           }), searchGeneration);

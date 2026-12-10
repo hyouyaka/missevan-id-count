@@ -314,6 +314,12 @@ function getRankMetrics(platform, item, rankKey = "") {
       value: formatPlainNumber(item.view_count),
     },
   ];
+  const paidIdMetric = item.danmaku_uid_count_skipped || isSkippedDanmakuMetricValue(item.danmaku_uid_count)
+    ? null
+    : {
+        label: "付费集弹幕ID数",
+        value: item.danmaku_uid_count == null ? "暂无数据" : formatPlainNumber(item.danmaku_uid_count),
+      };
 
   if (platform === "missevan") {
     if (item.type !== "peak" && item.subscription_num != null) {
@@ -325,12 +331,8 @@ function getRankMetrics(platform, item, rankKey = "") {
     if (item.type !== "peak" && item.reward_total != null) {
       metrics.push({ label: "打赏榜总和", value: formatPlainNumber(item.reward_total) });
     }
-    if (
-      item.type !== "peak" &&
-      item.danmaku_uid_count != null &&
-      !isSkippedDanmakuMetricValue(item.danmaku_uid_count)
-    ) {
-      metrics.push({ label: "付费集弹幕ID数", value: formatPlainNumber(item.danmaku_uid_count) });
+    if (item.type !== "peak" && paidIdMetric) {
+      metrics.push(paidIdMetric);
     }
     return metrics;
   }
@@ -341,12 +343,8 @@ function getRankMetrics(platform, item, rankKey = "") {
   if (item.diamond_value != null) {
     metrics.push({ label: "投喂总数", value: formatPlainNumber(item.diamond_value) });
   }
-  if (
-    rankKey !== "peak" &&
-    item.danmaku_uid_count != null &&
-    !isSkippedDanmakuMetricValue(item.danmaku_uid_count)
-  ) {
-    metrics.push({ label: "付费集弹幕ID数", value: formatPlainNumber(item.danmaku_uid_count) });
+  if (rankKey !== "peak" && paidIdMetric) {
+    metrics.push(paidIdMetric);
   }
   if (Number(item.pay_count) > 0) {
     metrics.push({ label: "购买人数/收听人数", value: formatPlainNumber(item.pay_count) });
@@ -631,8 +629,9 @@ function RankItemCard({
           <>
             {metrics.length ? <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">{metrics.map((metric) => {
               const rawValue = metric.label === "总播放量" ? item.view_count : metric.label === "追剧数" || metric.label === "收藏数" ? item.subscription_num : metric.label === "打赏人数" ? item.reward_num : metric.label === "打赏榜总和" ? item.reward_total : metric.label === "付费集弹幕ID数" ? item.danmaku_uid_count : metric.label === "投喂总数" ? item.diamond_value : metric.label === "购买人数/收听人数" ? item.pay_count : item.rank_value;
-              const displayValue = ["付费集弹幕ID数", "购买人数/收听人数"].includes(metric.label) ? formatPlainNumber(rawValue) : formatRankCardMetricValue(rawValue);
-              return <div key={`${item.id}-${metric.label}`} className="flex min-w-0 items-center gap-1 text-foreground" aria-label={`${metric.label}: ${formatPlainNumber(rawValue)}`} title={`${metric.label}: ${formatPlainNumber(rawValue)}`}><MetricIcon label={metric.iconLabel || metric.label} className="size-3.5 shrink-0 text-muted-foreground" />{metric.iconLabel === "排行值" && metric.label !== "排行值" ? <span className="shrink-0 text-[0.68rem] text-muted-foreground">{metric.label}</span> : null}<span className="tabular-nums">{displayValue}</span></div>;
+              const displayValue = ["付费集弹幕ID数", "购买人数/收听人数"].includes(metric.label) ? metric.value : formatRankCardMetricValue(rawValue);
+              const metricLabel = `${metric.label}: ${metric.value}`;
+              return <div key={`${item.id}-${metric.label}`} className="flex min-w-0 items-center gap-1 text-foreground" aria-label={metricLabel} title={metricLabel}><MetricIcon label={metric.iconLabel || metric.label} className="size-3.5 shrink-0 text-muted-foreground" />{metric.iconLabel === "排行值" && metric.label !== "排行值" ? <span className="shrink-0 text-[0.68rem] text-muted-foreground">{metric.label}</span> : null}<span className="tabular-nums">{displayValue}</span></div>;
             })}</div> : null}
             <div className="mt-2 flex min-h-8 min-w-0 justify-end">{renderNormalActions()}</div>
           </>

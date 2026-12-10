@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { normalizeSiteNoticeEntries } from "../../shared/siteNotices.js";
+import { normalizePinnedHomeUpdate, normalizeSiteNoticeEntries } from "../../shared/siteNotices.js";
 
 export const SITE_NOTICES_KEY = "site:notices:v1";
 
@@ -13,6 +13,7 @@ export class SiteNoticesError extends Error {
 function freezeSnapshot(snapshot) {
   snapshot.entries.forEach(Object.freeze);
   Object.freeze(snapshot.entries);
+  Object.freeze(snapshot.pinnedUpdate);
   return Object.freeze(snapshot);
 }
 
@@ -36,7 +37,7 @@ export function createSiteNoticesStore({ client, now = () => new Date(), makeRev
     const value = typeof raw === "string" ? JSON.parse(raw) : raw;
     let next;
     if (value === null) {
-      next = { version: 1, revision: "empty", updatedAt: null, entries: [] };
+      next = { version: 1, revision: "empty", updatedAt: null, entries: [], pinnedUpdate: normalizePinnedHomeUpdate() };
     } else {
       if (!value || value.version !== 1 || typeof value.revision !== "string" ||
           !/^[a-zA-Z0-9_-]{1,64}$/.test(value.revision) ||
@@ -44,7 +45,7 @@ export function createSiteNoticesStore({ client, now = () => new Date(), makeRev
         throw new Error("Invalid site notices snapshot");
       }
       next = { version: 1, revision: value.revision, updatedAt: value.updatedAt,
-        entries: normalizeSiteNoticeEntries(value.entries) };
+        entries: normalizeSiteNoticeEntries(value.entries), pinnedUpdate: normalizePinnedHomeUpdate(value.pinnedUpdate) };
     }
     snapshot = freezeSnapshot(next);
     return snapshot;
@@ -65,10 +66,12 @@ export function createSiteNoticesStore({ client, now = () => new Date(), makeRev
     if (!payload || typeof payload !== "object" || Array.isArray(payload) || typeof payload.revision !== "string") {
       throw new SiteNoticesError(400, "发布内容格式无效。");
     }
-    const { revision, entries } = payload;
+    const { revision, entries, pinnedUpdate } = payload;
     let normalized;
+    let normalizedPinnedUpdate;
     try {
       normalized = normalizeSiteNoticeEntries(entries);
+      if (pinnedUpdate !== undefined) normalizedPinnedUpdate = normalizePinnedHomeUpdate(pinnedUpdate);
     } catch (error) {
       throw new SiteNoticesError(400, error.message);
     }
@@ -77,8 +80,14 @@ export function createSiteNoticesStore({ client, now = () => new Date(), makeRev
       if (revision !== snapshot.revision) {
         throw new SiteNoticesError(409, "内容已更新，请重新载入已发布内容后再编辑。");
       }
-      if (JSON.stringify(normalized) === JSON.stringify(snapshot.entries)) return snapshot;
-      const next = { version: 1, revision: makeRevision(), updatedAt: now().toISOString(), entries: normalized };
+      const nextPinnedUpdate = normalizedPinnedUpdate ?? snapshot.pinnedUpdate;
+      if (
+        JSON.stringify(normalized) === JSON.stringify(snapshot.entries) &&
+        nextPinnedUpdate.enabled === snapshot.pinnedUpdate.enabled &&
+        nextPinnedUpdate.text === snapshot.pinnedUpdate.text
+      ) return snapshot;
+      const next = { version: 1, revision: makeRevision(), updatedAt: now().toISOString(),
+        entries: normalized, pinnedUpdate: nextPinnedUpdate };
       const result = await client.command(["SET", SITE_NOTICES_KEY, JSON.stringify(next)], { timeoutMs: 10000 });
       if (result !== "OK") throw new Error("Site notices write not acknowledged");
       snapshot = freezeSnapshot(next);

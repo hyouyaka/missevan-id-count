@@ -48,6 +48,21 @@ test("opening fetches fresh complete numbers without navigating or showing stale
   expect(usageActions()).toEqual([expect.objectContaining({ action: "drama_preview_open", platform: "missevan", dramaId: "123", source: "ranks" })]);
 });
 
+test("playback-only works with unavailable details can be previewed without entering statistics", async () => {
+  metricsRequest.mockResolvedValue(response({ success: true, metrics: { view_count: 1234 }, details_unavailable: true }));
+  const enter = vi.fn();
+  const user = userEvent.setup();
+  render(<Preview onEnterStatistics={enter} />);
+  await user.click(screen.getByRole("button", { name: "作品标题" }));
+  const dialog = screen.getByRole("dialog", { name: "测试作品" });
+  expect(await within(dialog).findByText("1234")).toBeVisible();
+  expect(within(dialog).getByText("分集暂不可用")).toBeVisible();
+  const action = within(dialog).getByRole("button", { name: "进入统计" });
+  expect(action).toBeDisabled();
+  await user.click(action);
+  expect(enter).not.toHaveBeenCalled();
+});
+
 test("reports preview closure both on dismissal and when the trigger unmounts", async () => {
   const user = userEvent.setup();
   const onOpenChange = vi.fn();

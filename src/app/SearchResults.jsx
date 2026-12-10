@@ -382,7 +382,8 @@ export function SearchResults({
   const canToggleMetricLegend = typeof onToggleMetricLegend === "function";
   const showResultsHeader = platformTabs.length > 1 || canToggleMetricLegend;
   const showingCvResults = activePlatform === "cv";
-  const selectedDramaIdSet = new Set(actionResults.filter((result) => result.checked).map((result) => String(result.id)));
+  const selectedDramaIdSet = new Set(actionResults.filter((result) => result.checked && !result.details_unavailable).map((result) => String(result.id)));
+  const batchDetailsUnavailable = selectedDramaCount > 0 && selectedDramaIdSet.size === 0;
   const trendLookupIds = useMemo(() => {
     const sourceResults = Array.isArray(allResults) && allResults.length > 0 ? allResults : results;
     return Array.from(
@@ -597,12 +598,12 @@ export function SearchResults({
 
   function getSelectedDramaIds() {
     return actionResults
-      .filter((result) => result.checked)
+      .filter((result) => selectedDramaIdSet.has(String(result.id)))
       .map((result) => (platform === "manbo" ? String(result.id) : Number(result.id)));
   }
 
   function getFirstSelectedDramaId() {
-    const firstSelected = actionResults.find((result) => result.checked);
+    const firstSelected = actionResults.find((result) => selectedDramaIdSet.has(String(result.id)));
     return firstSelected ? getResultDramaId(firstSelected) : null;
   }
 
@@ -762,6 +763,7 @@ export function SearchResults({
       toggleDrama(dramaId);
       return;
     }
+    if (item.details_unavailable) return;
     setImportingDramaIds((current) => new Set(current).add(dramaId));
     try {
       await onAddDramas?.([item.id], { autoCheck: true, expandImported: true, preserveScroll: true });
@@ -964,6 +966,7 @@ export function SearchResults({
               <span className={batchSwitchVisualClass}>
                 <Switch
                   aria-label="切换全选付费"
+                  disabled={batchDetailsUnavailable}
                   size="sm"
                   checked={areSelectedDramaPaidEpisodesSelected()}
                   onCheckedChange={(checked) => setSelectedDramaPaidEpisodesSelected(Boolean(checked), { preserveViewport: true })}
@@ -978,6 +981,7 @@ export function SearchResults({
             </MobileBatchButton>
             <MobileBatchButton
               visualClassName={mobileManagementVisualClass}
+              disabled={batchDetailsUnavailable}
               onClick={() => runMobileAction(() => onAddDramas?.(getSelectedDramaIds(), { scrollToDramaId: getFirstSelectedDramaId() }))}
             >
               <ImportIcon data-icon="inline-start" />
@@ -987,7 +991,7 @@ export function SearchResults({
           <div className="grid grid-cols-3 gap-1">
             <MobileBatchButton
               variant="secondary"
-              disabled={statisticsActionsDisabled}
+              disabled={statisticsActionsDisabled || batchDetailsUnavailable}
               onClick={() => runMobileAction(() => onStartRevenueEstimate?.(getSelectedDramaIds()))}
             >
               <HandCoinsIcon data-icon="inline-start" />
@@ -1043,6 +1047,7 @@ export function SearchResults({
           <label className={desktopBatchControlClass}>
             <Switch
               aria-label="切换全选付费"
+                disabled={batchDetailsUnavailable}
               checked={areSelectedDramaPaidEpisodesSelected()}
               onCheckedChange={(checked) => setSelectedDramaPaidEpisodesSelected(Boolean(checked))}
               className="data-checked:bg-primary data-unchecked:bg-muted"
@@ -1066,6 +1071,7 @@ export function SearchResults({
           <Button
             variant="outline"
             className={actionButtonBaseClass}
+            disabled={batchDetailsUnavailable}
             onClick={() => {
               setMobileActionsOpen(false);
               onAddDramas?.(getSelectedDramaIds());
@@ -1080,7 +1086,7 @@ export function SearchResults({
           <Button
             variant="secondary"
             className={actionButtonBaseClass}
-            disabled={statisticsActionsDisabled}
+            disabled={statisticsActionsDisabled || batchDetailsUnavailable}
             onClick={() => {
               setMobileActionsOpen(false);
               onStartRevenueEstimate?.(getSelectedDramaIds());
@@ -1180,6 +1186,7 @@ export function SearchResults({
               const allEpisodesSelected = importedDrama ? areAllEpisodesSelected(item.id) : false;
               const paidEpisodesSelected = importedDrama ? arePaidEpisodesSelected(item.id) : false;
               const importingDrama = importingDramaIds.has(String(item.id));
+              const detailsUnavailable = item.details_unavailable === true;
               const importActionLabel = importingDrama
                 ? "正在导入分集"
                 : importedDrama
@@ -1287,8 +1294,8 @@ export function SearchResults({
                           variant={importedDrama ? "outline" : "default"}
                           className={resultActionButtonClass}
                           aria-label={importActionLabel}
-                          title={importActionLabel}
-                          disabled={importingDrama}
+                          title={detailsUnavailable && !importedDrama ? "分集暂不可用" : importActionLabel}
+                          disabled={importingDrama || (detailsUnavailable && !importedDrama)}
                           onClick={() => importOrToggleDrama(item)}
                         >
                           {importingDrama ? (
@@ -1347,7 +1354,7 @@ export function SearchResults({
                           className={resultActionButtonClass}
                           aria-label="统计付费ID"
                           title="付费ID"
-                          disabled={statisticsActionsDisabled}
+                          disabled={statisticsActionsDisabled || detailsUnavailable}
                           onClick={() => onStartDramaPaidIdStatistics?.(
                             getResultDramaId(item),
                             { source: `${getResultDramaId(item)}payID` }
@@ -1387,7 +1394,7 @@ export function SearchResults({
                               </>
                             ) : null}
                             <DropdownMenuItem
-                              disabled={statisticsActionsDisabled}
+                              disabled={statisticsActionsDisabled || detailsUnavailable}
                               onSelect={() => onStartRevenueEstimate?.([getResultDramaId(item)], { source: `${getResultDramaId(item)}earn` })}
                             >
                               <HandCoinsIcon aria-hidden="true" />
@@ -1408,6 +1415,7 @@ export function SearchResults({
                         </DropdownMenu>
                       </SearchResultActionLayout>
                     </div>
+                    {detailsUnavailable ? <p className="text-xs text-muted-foreground">分集暂不可用</p> : null}
 
                     {!isDesktopApp && canShowTrend && trendDialog.open && String(trendDialog.item?.id) === String(item.id) ? (
                       <LazyRankTrendDialog

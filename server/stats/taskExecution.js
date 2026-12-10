@@ -923,6 +923,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
         const dramaInfo = await missevanClient.getDramaInfo(dramaId, null, {
           signal: task.abortSignal,
         });
+        if (!dramaInfo?.drama) throw new Error("剧集详情暂不可用");
         title = dramaInfo?.drama?.name || title;
         const viewCount = Number(dramaInfo?.drama?.view_count ?? 0);
         const price = Number(dramaInfo?.drama?.price ?? 0);

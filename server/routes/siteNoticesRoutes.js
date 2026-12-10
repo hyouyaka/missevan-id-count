@@ -41,7 +41,14 @@ export function registerSiteNoticesRoutes(router, { store, adminToken = "", admi
     ...(adminLimiter ? [adminLimiter] : []),
     authorize,
   ];
-  router.get("/feedback/notices", handle(() => store.read()));
+  router.get("/feedback/notices", handle(async () => {
+    const { version, revision, updatedAt, entries } = await store.read();
+    return { version, revision, updatedAt, entries };
+  }));
+  router.get("/feedback/notices/home", handle(async () => {
+    const { pinnedUpdate } = await store.read();
+    return { text: pinnedUpdate.enabled ? pinnedUpdate.text : null };
+  }));
   router.get("/admin/site-notices", ...guards, handle(() => store.read()));
   router.put("/admin/site-notices", ...guards, handle((req) => store.publish(req.body)));
   // Explicit recovery only; no automatic retries or periodic Redis version checks.

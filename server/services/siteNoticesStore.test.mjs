@@ -4,6 +4,7 @@ import { createSiteNoticesStore, SITE_NOTICES_KEY } from "./siteNoticesStore.js"
 
 const entry = { id: "notice-1", date: "2026-11-02", title: "部分资料缺失", body: "正在核实来源。" };
 const saved = { version: 1, revision: "saved", updatedAt: "2026-11-02T12:00:00.000Z", entries: [entry] };
+const savedWithDefaultUpdate = { ...saved, pinnedUpdate: { enabled: false, text: "" } };
 
 function harness(raw = null) {
   const calls = [];
@@ -25,7 +26,7 @@ test("startup coalesces one GET; repeated public/admin reads never access Redis"
   const h = harness(JSON.stringify(saved));
   await Promise.all([h.store.initialize(), ...Array.from({ length: 50 }, () => h.store.read())]);
   assert.deepEqual(h.calls, [["GET", SITE_NOTICES_KEY]]);
-  assert.deepEqual(await h.store.read(), saved);
+  assert.deepEqual(await h.store.read(), savedWithDefaultUpdate);
   assert.ok(Object.isFrozen((await h.store.read()).entries[0]));
 });
 
@@ -44,6 +45,29 @@ test("publish persists one complete snapshot then swaps memory; no-op publish ha
   const removed = await h.store.publish({ revision: next.revision, entries: [] });
   assert.deepEqual(removed.entries, []);
   assert.equal(h.calls.length, 3);
+});
+
+test("pinned updates persist across reloads and log-only edits, including disabling without clearing the text", async () => {
+  const h = harness(saved);
+  await assert.rejects(h.store.publish({
+    revision: "saved", entries: [entry], pinnedUpdate: { enabled: true, text: " " },
+  }), { status: 400 });
+  assert.deepEqual(h.calls, []);
+
+  const enabled = await h.store.publish({
+    revision: "saved", entries: [entry], pinnedUpdate: { enabled: true, text: " 首页更新\r\n请查看 " },
+  });
+  assert.deepEqual(enabled.pinnedUpdate, { enabled: true, text: "首页更新\n请查看" });
+  assert.deepEqual(await h.store.reload(), enabled);
+  const logsRemoved = await h.store.publish({ revision: enabled.revision, entries: [] });
+  assert.deepEqual(logsRemoved.pinnedUpdate, enabled.pinnedUpdate);
+  assert.equal(await h.store.publish({ ...logsRemoved }), logsRemoved);
+
+  const pinnedUpdate = { ...logsRemoved.pinnedUpdate, enabled: false };
+  const disabled = await h.store.publish({ revision: logsRemoved.revision, entries: [], pinnedUpdate });
+  assert.deepEqual(disabled.pinnedUpdate, pinnedUpdate);
+  assert.deepEqual(await h.store.reload(), disabled);
+  assert.deepEqual(h.calls.map(([command]) => command), ["GET", "SET", "GET", "SET", "SET", "GET"]);
 });
 
 test("failed or unacknowledged writes preserve the published revision and content", async () => {
@@ -80,11 +104,11 @@ test("startup failure is not retried by visitors; explicit admin reload recovers
   assert.equal(h.calls.length, 1);
   h.fail(false);
   await h.store.reload();
-  assert.deepEqual(await h.store.read(), saved);
+  assert.deepEqual(await h.store.read(), savedWithDefaultUpdate);
   assert.equal(h.calls.length, 2);
   h.fail(true);
   await assert.rejects(h.store.reload());
-  assert.deepEqual(await h.store.read(), saved);
+  assert.deepEqual(await h.store.read(), savedWithDefaultUpdate);
   assert.equal(h.calls.length, 3);
 });
 
@@ -114,7 +138,7 @@ test("invalid and oversized input is rejected before issuing any storage command
 
 test("legacy categorized records load without a migration write and title-free posts can be published", async () => {
   const h = harness({ ...saved, entries: [{ ...entry, type: "issue", status: "in_progress" }] });
-  assert.deepEqual(await h.store.read(), saved);
+  assert.deepEqual(await h.store.read(), savedWithDefaultUpdate);
   assert.deepEqual(h.calls, [["GET", SITE_NOTICES_KEY]]);
   const next = await h.store.publish({ revision: "saved", entries: [{ ...entry, title: "" }] });
   assert.equal(next.entries[0].title, "");
@@ -142,7 +166,7 @@ test("publishing waits for startup load and keeps the old content visible until 
   resolveRead(JSON.stringify(saved));
   await loading;
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(await store.read(), saved);
+  assert.deepEqual(await store.read(), savedWithDefaultUpdate);
   resolveWrite("OK");
   assert.deepEqual((await publishing).entries, []);
   assert.deepEqual(calls.map(([command]) => command), ["GET", "SET"]);
