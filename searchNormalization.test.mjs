@@ -178,9 +178,15 @@ test("the active Missevan library supplies search aliases and ordered playback f
         104: { dramaId: 104, title: "磕CP" },
         105: { dramaId: 105, title: "备用播放量", soundIds: [11, 12, 13, 14] },
         106: { dramaId: 106, title: "备用播放量不可用", soundIds: [21, 22, 23, 24] },
+        109: { dramaId: 109, title: "正常付费目录", paidSoundIds: [999] },
         110: { dramaId: 110, title: "完整备用分集", soundIds: [41, 42] },
         111: { dramaId: 111, title: "不完整备用分集", soundIds: [51, 52] },
         112: { dramaId: 112, title: "部分备用分集付费状态未知", soundIds: [61, 62, 63] },
+        113: { dramaId: 113, title: "付费列表兜底", soundIds: [71, 72, 73], paidSoundIds: [72, "73", "72", 0, "bad"], price: 279, vip_price: 0, episode_price: 0 },
+        114: { dramaId: 114, title: "未缓存付费列表", soundIds: [81] },
+        115: { dramaId: 115, title: "主音频无效", soundIds: [0, 90], paidSoundIds: [0, "bad", "91", 92], episode_price: 20 },
+        116: { dramaId: 116, title: "代理目录禁止", soundIds: [93], paidSoundIds: [93] },
+        117: { dramaId: 117, title: "历史 VIP 价格", soundIds: [94], paidSoundIds: [94], vip_price: 199 },
       }),
       "manbo:info:v2": JSON.stringify({ records: [] }),
       "cvid-map:v1": JSON.stringify([]),
@@ -193,36 +199,75 @@ test("the active Missevan library supplies search aliases and ordered playback f
         contentSha1: createHash("sha1").update(raw).digest("hex"), bytes: Buffer.byteLength(raw),
       });
     }
+    snapshots["missevan:patchinfo:v2"] = JSON.stringify({ 113: { 71: "预告", 72: "第一集", 999: "目录之外" } });
     let externalCalls = 0;
+    let patchReads = 0;
+    let abortPlaybackProbe;
+    let holdCatalog;
+    let holdTitles;
+    const coldLibraryLoad = Promise.withResolvers();
+    const firstColdCatalogRequest = Promise.withResolvers();
+    const secondColdCatalogRequest = Promise.withResolvers();
+    let coldCatalogRequests = 0;
+    let coldMetadataReads = 0;
+    let libraryLoading = true;
     const playbackCalls = [];
     let playbackEnabled = false;
     console.log = console.error = () => {};
     globalThis.fetch = async (url, options = {}) => {
       if (String(url).startsWith("http://127.0.0.1:")) return nativeFetch(url, options);
+      if (playbackEnabled && new URL(url).hostname === "catalog-primary.test") {
+        const query = new URL(url).searchParams;
+        if (query.get("sound_id") === "95") {
+          playbackCalls.push("primary:95");
+          return new Response("", { status: 418 });
+        }
+        if (query.get("drama_id") === "118") {
+          playbackCalls.push("primary:118");
+          return Response.json({ success: true, info: { drama: { id: 118, subscription_num: 61 } } });
+        }
+        playbackCalls.push("primary:" + new URL(url).searchParams.get("drama_id"));
+        return new Response("", { status: 403 });
+      }
+      if (playbackEnabled && new URL(url).hostname === "catalog-secondary.test" &&
+          new URL(url).searchParams.get("sound_id") === "95") {
+        playbackCalls.push("secondary:95");
+        return new Response("", { status: 418 });
+      }
       if (playbackEnabled && new URL(url).hostname === "www.missevan.com") {
         const request = new URL(url);
         const dramaId = Number(request.searchParams.get("drama_id"));
         const soundId = Number(request.searchParams.get("sound_id"));
-        const dramaResponse = (id, view_count, episodes = []) => Response.json({
+        const dramaResponse = (id, view_count, episodes = [], subscription_num = 999) => Response.json({
           success: true, info: {
-            drama: { id, view_count, subscription_num: 999, updated_at: "2026-12-10" },
+            drama: { id, view_count, subscription_num, updated_at: "2026-12-10" },
             episodes: { episode: episodes },
             sound: { view_count: 999 },
           },
         });
         if (request.pathname === "/dramaapi/getdrama") {
           playbackCalls.push(dramaId);
+          if (libraryLoading && dramaId === 113) {
+            coldCatalogRequests++;
+            if (coldCatalogRequests === 1) firstColdCatalogRequest.resolve();
+            if (coldCatalogRequests === 2) secondColdCatalogRequest.resolve();
+          }
+          if (holdCatalog && dramaId === 113) return holdCatalog(options.signal);
+          if ([113, 114, 115, 117].includes(dramaId)) return new Response("", { status: 403 });
+          if (dramaId === 116) return new Response("", { status: 418 });
           if (dramaId === 108) return dramaResponse(108, 20);
           if (dramaId === 109) return dramaResponse(109, null, [{ sound_id: 31, need_pay: 1 }]);
+          if (dramaId === 119) return dramaResponse(119, null, [], 61);
           return Response.json({ success: false });
         }
         if (request.pathname === "/dramaapi/getdramabysound") {
           playbackCalls.push(soundId);
           if (soundId === 11) return dramaResponse(999, 123);
           if (soundId === 12) return dramaResponse(105, null);
-          if (soundId === 13) return dramaResponse(105, 0);
+          if (soundId === 13) return dramaResponse(105, 0, [], null);
           if (soundId === 24) return dramaResponse(106, 123);
           if (soundId === 31) return dramaResponse(109, 500);
+          if (soundId === 91) return dramaResponse(115, 250);
           if (soundId === 41) return dramaResponse(110, null, [
             { sound_id: 41, price: 10 }, { sound_id: 42, vip_free: 1 },
           ]);
@@ -230,11 +275,32 @@ test("the active Missevan library supplies search aliases and ordered playback f
           if (soundId === 61) return dramaResponse(112, 30, [
             { sound_id: 61, need_pay: 0 }, { sound_id: 62, price: 0 }, { sound_id: 63 },
           ]);
+          if (soundId === 71) return dramaResponse(113, null);
+          if (soundId === 72) return dramaResponse(113, 1234);
+          if (soundId === 95) return new Response("", { status: 418 });
+          if (soundId === 96) {
+            abortPlaybackProbe();
+            throw options.signal.reason;
+          }
           return Response.json({ success: false });
+        }
+        if (request.pathname === "/sound/getsound") {
+          const id = Number(request.searchParams.get("soundid"));
+          playbackCalls.push("sound:" + id);
+          const sound = id === 71 ? {} : id === 72 ? { view_count: "0" } : { view_count: "invalid" };
+          return Response.json({ success: true, info: { sound } });
         }
         if (request.pathname === "/reward/drama-reward-detail") {
           playbackCalls.push("reward");
           return Response.json({ info: { reward_num: 1 } });
+        }
+        if (request.pathname === "/reward/user-reward-rank") {
+          playbackCalls.push("ranking");
+          return Response.json({ info: { list: [] } });
+        }
+        if (request.pathname === "/sound/getdm") {
+          playbackCalls.push("dm:" + request.searchParams.get("soundid"));
+          return new Response('<i><d p="1,1,25,0,0,0,uid1,1">test</d></i>');
         }
       }
       if (String(url) !== "https://redis.test") {
@@ -242,16 +308,96 @@ test("the active Missevan library supplies search aliases and ordered playback f
         throw new Error("Unexpected external API call");
       }
       const [command, ...keys] = JSON.parse(options.body);
-      if (command === "MGET") return Response.json({ result: keys.map((key) => snapshots[key] ?? null) });
+      if (command === "GET" && keys[0] === "missevan:patchinfo:v2") {
+        patchReads++;
+        if (holdTitles) return holdTitles(options.signal);
+      }
+      if (command === "MGET") {
+        if (libraryLoading && keys.includes("missevan:info:meta:v2")) {
+          coldMetadataReads++;
+          await coldLibraryLoad.promise;
+        }
+        return Response.json({ result: keys.map((key) => snapshots[key] ?? null) });
+      }
       if (command === "GET") return Response.json({ result: snapshots[keys[0]] ?? null });
       if (command === "HGETALL" || command === "SMEMBERS") return Response.json({ result: [] });
       throw new Error("Unexpected Redis command: " + command);
     };
-    const { startServer } = await import("./server.js");
+    const { fetchSearchCardMetrics, startServer } = await import("./server.js");
     const { isPaidEpisode, isMemberEpisode } = await import("./shared/episodeRules.js");
     const server = await startServer(0, { host: "127.0.0.1" });
     const origin = "http://127.0.0.1:" + server.address().port;
+    const post = async (path, body) => (await nativeFetch(origin + path, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })).json();
+    const pollTaskWhile = async (task, statuses) => {
+      assert.ok(task.taskId, JSON.stringify(task));
+      for (let attempt = 0; attempt < 100 && statuses.includes(task.status); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        task = await (await nativeFetch(origin + "/stat-tasks/" + task.taskId)).json();
+      }
+      return task;
+    };
+    const waitForTask = async (body) => {
+      const task = await pollTaskWhile(
+        await post("/stat-tasks", { platform: "missevan", ...body }),
+        ["queued", "running"]
+      );
+      assert.equal(task.status, "completed", JSON.stringify(task));
+      return task.result;
+    };
     try {
+      playbackEnabled = true;
+      const disconnected = Promise.withResolvers();
+      server.prependOnceListener("request", (req, res) => {
+        res.once("close", () => setImmediate(() => disconnected.resolve(req)));
+      });
+      const client = new AbortController();
+      const historicalBatch = (signal) => nativeFetch(origin + "/getdramas", {
+        method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ drama_ids: [113], allow_historical_episodes: true }),
+        signal,
+      });
+      const abandonedBatch = historicalBatch(client.signal);
+      await firstColdCatalogRequest.promise;
+      const activeBatch = historicalBatch();
+      await secondColdCatalogRequest.promise;
+      await new Promise(setImmediate);
+      client.abort();
+      await assert.rejects(abandonedBatch, { name: "AbortError" });
+      const closedRequest = await disconnected.promise;
+      assert.equal(closedRequest.listeners("aborted").some((listener) => listener.name === "abort"), false);
+      assert.equal(coldMetadataReads, 1);
+      assert.equal(patchReads, 0);
+      await assert.rejects(
+        fetchSearchCardMetrics("missevan", 113, 71, AbortSignal.timeout(30), { soundMetricsOnly: true }),
+        { name: "TimeoutError" },
+      );
+      const coldPartialMetrics = await fetchSearchCardMetrics("missevan", 119, 96, AbortSignal.timeout(100), {
+        metricsRequestSignal: new AbortController().signal,
+      });
+      assert.deepEqual(coldPartialMetrics.metrics, { view_count: null, subscription_num: 61, reward_num: null });
+      const pendingPlayback = await pollTaskWhile(await post("/stat-tasks", {
+        platform: "missevan", taskType: "play_count",
+        episodes: [{ drama_id: 113, sound_id: 71, historical_episodes: true }],
+      }), ["queued"]);
+      assert.equal(pendingPlayback.status, "running");
+      const cancelledPlayback = await post("/stat-tasks/" + pendingPlayback.taskId + "/cancel", {});
+      assert.equal(cancelledPlayback.status, "cancelled");
+      const ordinaryPlayback = await waitForTask({
+        taskType: "play_count", episodes: [{ drama_id: 108, sound_id: 72 }],
+      });
+      assert.equal(ordinaryPlayback.playCountFailed, false);
+      assert.equal(coldMetadataReads, 1);
+      assert.equal(patchReads, 0);
+      libraryLoading = false;
+      coldLibraryLoad.resolve();
+      const [loaded] = await (await activeBatch).json();
+      assert.equal(loaded.info.episodes.episode[1].name, "第一集");
+      assert.equal(patchReads, 1);
+      assert.deepEqual(playbackCalls.splice(0), [113, 113, 119, "sound:72"]);
+      playbackEnabled = false;
       for (const [keyword, id, title] of [
         ["嗑对家", 21102, "我嗑了对家X我的CP"],
         ["时间沙子", 94825, "沙子，时间，雨树"],
@@ -291,14 +437,14 @@ test("the active Missevan library supplies search aliases and ordered playback f
       }
       assert.equal(externalCalls, 0);
       playbackEnabled = true;
-      const fetchMetrics = (id, soundId) => nativeFetch(origin + "/search-card-metrics", {
+      const fetchMetrics = (id, soundId, options = {}) => nativeFetch(origin + "/search-card-metrics", {
         method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
-        body: JSON.stringify({ platform: "missevan", id, soundId }),
+        body: JSON.stringify({ platform: "missevan", id, soundId, ...options }),
       });
       const recovered = await fetchMetrics(105, 11);
       assert.equal(recovered.status, 200);
       const fallback = await recovered.json();
-      assert.deepEqual(fallback.metrics, { view_count: 0, subscription_num: null, reward_num: null });
+      assert.deepEqual(fallback.metrics, { view_count: 0, subscription_num: 999, reward_num: null });
       assert.equal(fallback.details_unavailable, true);
       assert.deepEqual(fallback.card_patch, {});
       assert.deepEqual(playbackCalls.splice(0), [105, 11, 12, 13]);
@@ -328,7 +474,7 @@ test("the active Missevan library supplies search aliases and ordered playback f
       assert.deepEqual(playbackCalls.splice(0), [105, 13, 108, 109, 110, 41, 111, 51, 112, 61]);
       const recoveredPlayback = await fetchMetrics(109, 31);
       assert.deepEqual((await recoveredPlayback.json()).metrics,
-        { view_count: 500, subscription_num: null, reward_num: null });
+        { view_count: 500, subscription_num: 999, reward_num: null });
       assert.deepEqual(playbackCalls.splice(0), [109, 31]);
       const ordinaryMetrics = await fetchMetrics(108);
       const ordinary = await ordinaryMetrics.json();
@@ -342,8 +488,171 @@ test("the active Missevan library supplies search aliases and ordered playback f
       assert.equal(exhausted.status, 502);
       assert.deepEqual(playbackCalls.splice(0), [106, 21, 22, 23]);
       assert.equal((await fetchMetrics(107)).status, 502);
-      assert.deepEqual(playbackCalls, [107]);
+      assert.deepEqual(playbackCalls.splice(0), [107]);
+      const followOnly = await fetchMetrics(110, 41, { soundMetricsOnly: true });
+      assert.equal(followOnly.status, 200);
+      assert.deepEqual((await followOnly.json()).metrics, { view_count: null, subscription_num: 999, reward_num: null });
+      assert.deepEqual(playbackCalls.splice(0), [41, 42]);
+      const [paidFallback, noPaidIds, normalPaid] = await post("/getdramas", {
+        drama_ids: [113, 114, 109],
+        sound_id_map: { 113: 71, 114: 81, 109: 31 },
+        allow_paid_id_fallback: true,
+      });
+      assert.equal(paidFallback.info.paid_id_fallback, true);
+      assert.equal(paidFallback.info.historical_episodes, true);
+      const fallbackEpisodes = paidFallback.info.episodes.episode;
+      assert.deepEqual(fallbackEpisodes.map((episode) => episode.sound_id), [72, 73]);
+      assert.deepEqual(fallbackEpisodes.map((episode) => episode.name), ["第一集", "分集标题暂不可用"]);
+      assert.ok(fallbackEpisodes.every((episode) => isPaidEpisode("missevan", episode)));
+      const { historical_card: noPaidCard, ...catalogFailure } = noPaidIds;
+      assert.deepEqual(catalogFailure, { success: false, id: 114, accessDenied: false, catalog_forbidden: true });
+      assert.equal(noPaidCard.sound_id, 81);
+      assert.equal(noPaidCard.metrics_by_sound, true);
+      assert.equal(paidFallback.info.historical_card.name, "付费列表兜底");
+      assert.equal(paidFallback.info.historical_card.sound_id, 71);
+      assert.equal(normalPaid.info.paid_id_fallback, undefined);
+      assert.equal(normalPaid.info.episodes.episode[0].sound_id, 31);
+      assert.deepEqual(playbackCalls.splice(0), [113, 114, 109]);
+      const patchReadsBeforeImport = patchReads;
+      const [historical, unknownHistorical, normalImport] = await post("/getdramas", {
+        drama_ids: [113, 114, 109],
+        sound_id_map: { 113: 71, 114: 81, 109: 31 },
+        allow_historical_episodes: true,
+      });
+      assert.equal(historical.info.historical_episodes, true);
+      assert.deepEqual(historical.info.episodes.episode.map(({ sound_id, need_pay, name }) =>
+        [sound_id, need_pay, name]), [
+        [71, 0, "预告"],
+        [72, 1, "第一集"],
+        [73, 1, "分集标题暂不可用"],
+      ]);
+      assert.deepEqual(unknownHistorical.info.episodes.episode.map(({ sound_id, need_pay, payment_status_unknown }) =>
+        [sound_id, need_pay, payment_status_unknown]), [[81, null, true]]);
+      assert.equal(normalImport.info.historical_episodes, undefined);
+      assert.equal(normalImport.info.episodes.episode[0].sound_id, 31);
+      assert.deepEqual(playbackCalls.splice(0), [113, 114, 109]);
+      assert.equal(patchReads, patchReadsBeforeImport + 1);
+      for (const { sound_id } of fallbackEpisodes) {
+        const summary = await post("/getsounddanmaku", { sound_id });
+        assert.equal(summary.success, true);
+        assert.equal(summary.danmaku, 1);
+      }
+      assert.deepEqual(playbackCalls.splice(0), ["dm:72", "dm:73"]);
+      const [ordinaryImport] = await post("/getdramas", { drama_ids: [113] });
+      assert.equal(ordinaryImport.success, false);
+      assert.equal(ordinaryImport.catalog_forbidden, undefined);
+      playbackCalls.splice(0);
+      const soundOnly = await fetchMetrics(109, 31, { soundMetricsOnly: true });
+      assert.equal(soundOnly.status, 200);
+      const soundMetrics = await soundOnly.json();
+      assert.deepEqual(soundMetrics.metrics, { view_count: 500, subscription_num: 999, reward_num: null });
+      assert.equal(soundMetrics.details_unavailable, true);
+      assert.deepEqual(playbackCalls.splice(0), [31]);
+      const [paidOnly] = await post("/getdramas", { drama_ids: [115], allow_paid_id_fallback: true });
+      assert.equal(paidOnly.info.historical_card.sound_id, 91);
+      assert.deepEqual(paidOnly.info.episodes.episode.map(({ sound_id }) => sound_id), [91, 92]);
+      const paidOnlyMetricsResponse = await fetchMetrics(115, paidOnly.info.historical_card.sound_id, { soundMetricsOnly: true });
+      assert.equal(paidOnlyMetricsResponse.status, 200);
+      assert.deepEqual((await paidOnlyMetricsResponse.json()).metrics, { view_count: 250, subscription_num: 999, reward_num: null });
+      assert.deepEqual(playbackCalls.splice(0), [115, 91]);
+      const oldCardMetricsResponse = await fetchMetrics(115, 0, { soundMetricsOnly: true });
+      assert.equal(oldCardMetricsResponse.status, 200);
+      assert.deepEqual(playbackCalls.splice(0), [91]);
+      const staleCardMetricsResponse = await fetchMetrics(115, 90, { soundMetricsOnly: true });
+      assert.equal(staleCardMetricsResponse.status, 200);
+      assert.deepEqual(playbackCalls.splice(0), [90, 91]);
+      const checkPlayback = async (ids, historical, failed, total, requests) => {
+        const result = await waitForTask({
+          taskType: "play_count",
+          episodes: ids.map((sound_id) => ({ drama_id: 113, sound_id, historical_episodes: historical })),
+        });
+        assert.equal(result.playCountResults[0].playCountFailed, failed);
+        assert.equal(result.playCountFailed, failed);
+        assert.equal(result.playCountTotal, total);
+        assert.deepEqual(playbackCalls.splice(0), requests);
+      };
+      await checkPlayback([71, 72], true, true, 0, ["sound:71", "sound:72"]);
+      await checkPlayback([72, 73], true, true, 0, ["sound:72", "sound:73"]);
+      await checkPlayback([72], true, false, 0, ["sound:72"]);
+      await checkPlayback([71, 72], false, false, 0, ["sound:71", "sound:72"]);
+      await checkPlayback([71, 72, 73], true, false, 1234, [71, 72]);
+      const patchReadsBeforeRevenue = patchReads;
+      const [seasonRevenue, episodeRevenue, vipRevenue, rewardOnly, currentRevenue] = await post("/getdramas", {
+        drama_ids: [113, 115, 117, 114, 109], allow_historical_revenue: true,
+      });
+      assert.deepEqual([seasonRevenue.info.drama.pay_type, seasonRevenue.info.drama.price], [2, 279]);
+      assert.deepEqual(seasonRevenue.info.episodes.episode.map(({ sound_id }) => sound_id), [72, 73]);
+      assert.equal(seasonRevenue.info.historical_episodes, true);
+      assert.deepEqual([episodeRevenue.info.drama.pay_type, episodeRevenue.info.drama.price], [1, 20]);
+      assert.deepEqual([vipRevenue.info.drama.is_member, vipRevenue.info.drama.member_price], [true, 199]);
+      assert.deepEqual(vipRevenue.info.episodes.episode, []);
+      assert.equal(rewardOnly.info.reward_only_fallback, true);
+      assert.equal(currentRevenue.info.historical_revenue, undefined);
+      assert.deepEqual(playbackCalls.splice(0), [113, 115, 117, 114, 109]);
+      assert.equal(patchReads, patchReadsBeforeRevenue + 1);
+      const [preflight] = await post("/getdramas", {
+        drama_ids: [113], allow_historical_revenue: true, skip_historical_episode_titles: true,
+      });
+      assert.equal(preflight.info.historical_revenue, true);
+      assert.equal(patchReads, patchReadsBeforeRevenue + 1);
+      assert.deepEqual(playbackCalls.splice(0), [113]);
+      const revenue = await waitForTask({
+        taskType: "revenue", dramaIds: [113], historicalRevenueDramaIds: [113],
+      });
+      assert.equal(patchReads, patchReadsBeforeRevenue + 2);
+      assert.equal(revenue.episodeDetails.find((episode) => episode.episodeId === "72")?.title, "第一集");
+      assert.ok(!playbackCalls.splice(0).includes(113));
+      for (const pending of ["catalog", "titles"]) {
+        const readsBeforeDisconnect = patchReads;
+        const client = new AbortController();
+        const upstreamAborted = new Promise((resolve) => {
+          const hold = (signal) => new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              reject(signal.reason);
+              resolve();
+            }, { once: true });
+            client.abort();
+          });
+          if (pending === "catalog") holdCatalog = hold;
+          else holdTitles = hold;
+        });
+        await assert.rejects(nativeFetch(origin + "/getdramas", {
+          method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+          body: JSON.stringify({ drama_ids: [113, 115], allow_historical_episodes: true }),
+          signal: client.signal,
+        }), { name: "AbortError" });
+        await upstreamAborted;
+        holdCatalog = holdTitles = undefined;
+        assert.deepEqual(playbackCalls.splice(0), [113]);
+        assert.equal(patchReads, readsBeforeDisconnect + Number(pending === "titles"));
+      }
+      const request = new AbortController();
+      const deadline = new AbortController();
+      abortPlaybackProbe = () => deadline.abort();
+      const timedOutMetrics = await fetchSearchCardMetrics("missevan", 119, 96, deadline.signal, {
+        metricsRequestSignal: request.signal,
+      });
+      assert.deepEqual(timedOutMetrics.metrics, { view_count: null, subscription_num: 61, reward_num: null });
+      assert.deepEqual(playbackCalls.splice(0), [119, 96]);
+      const cancelled = new AbortController();
+      abortPlaybackProbe = () => { request.abort(); cancelled.abort(); };
+      await assert.rejects(fetchSearchCardMetrics("missevan", 119, 96, cancelled.signal, {
+        metricsRequestSignal: request.signal,
+      }));
+      assert.deepEqual(playbackCalls.splice(0), [119, 96]);
+      const [proxyFallback] = await post("/getdramas", {
+        drama_ids: [116], sound_id_map: { 116: 93 }, allow_paid_id_fallback: true,
+      });
+      assert.equal(proxyFallback.info.paid_id_fallback, true);
+      assert.equal(proxyFallback.info.episodes.episode[0].sound_id, 93);
+      assert.deepEqual(playbackCalls.splice(0), [116, "primary:116"]);
+      const blockedPlayback = await fetchMetrics(118, 95);
+      assert.equal(blockedPlayback.status, 200);
+      assert.deepEqual((await blockedPlayback.json()).metrics, { view_count: null, subscription_num: 61, reward_num: null });
+      assert.deepEqual(playbackCalls, ["primary:118", "primary:95", "secondary:95"]);
+      assert.equal(externalCalls, 0);
     } finally {
+      coldLibraryLoad.resolve();
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
@@ -360,8 +669,14 @@ test("the active Missevan library supplies search aliases and ordered playback f
       DESKTOP_PACKAGED_APP: "true",
       ENABLE_MISSEVAN: "true",
       MISSEVAN_PERSISTENT_COOLDOWN: "false",
-      MISSEVAN_FALLBACK_BASE_URL: "",
-      MISSEVAN_SECONDARY_FALLBACK_BASE_URL: "",
+      MISSEVAN_STATS_MAX_CONCURRENCY: "1",
+      MISSEVAN_FORCE_FALLBACK: "0",
+      MISSEVAN_REQUEST_MIN_INTERVAL_MS: "1",
+      MISSEVAN_REQUEST_MAX_INTERVAL_MS: "1",
+      MISSEVAN_FALLBACK_BASE_URL: "https://catalog-primary.test/missevan",
+      MISSEVAN_FALLBACK_PROXY_TOKEN: "test",
+      MISSEVAN_SECONDARY_FALLBACK_BASE_URL: "https://catalog-secondary.test/missevan",
+      MISSEVAN_SECONDARY_FALLBACK_PROXY_TOKEN: "test",
       RESEND_API_KEY: "",
       UPSTASH_REDIS_REST_URL: "https://redis.test",
       UPSTASH_REDIS_REST_TOKEN: "test",

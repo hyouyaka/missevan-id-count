@@ -5,8 +5,16 @@ export const CHANGELOG_SEEN_VERSION_STORAGE_KEY = "missevan-changelog-seen-versi
 export const CHANGELOG_ENTRIES = [
   {
     version: "1.9.1",
+    revision: 2,
     changes: [
-      "针对最近因技术原因下架的剧集，会暂缓归档并尝试获取最新播放量。（付费ID及其他数据在恢复上架前暂不可用）",
+      {
+        text: "针对最近因技术原因情况特殊的剧集，相应数据的情况如下：",
+        details: [
+          "实时获取：总播放量，追剧人数，单集弹幕详情，打赏榜总和",
+          "历史记录：分集列表，分集标题，付费分集列表，付费类型，价格",
+          "暂不可用：分集播放量，打赏人数",
+        ],
+      },
     ],
   },
   {
@@ -235,6 +243,12 @@ export function getChangelogEntriesForMode(mode = "history") {
   return mode === "summary" ? CHANGELOG_ENTRIES.slice(0, 2) : CHANGELOG_ENTRIES;
 }
 
+export function getChangelogSeenToken(version) {
+  const normalizedVersion = normalizeVersion(version);
+  const revision = CHANGELOG_ENTRIES.find((entry) => entry.version === normalizedVersion)?.revision;
+  return revision ? `${normalizedVersion}:${revision}` : normalizedVersion;
+}
+
 function resolveStorage(storage) {
   if (storage) {
     return storage;
@@ -246,8 +260,8 @@ function resolveStorage(storage) {
 }
 
 export function getShouldAutoOpenChangelog(currentVersion, storage = null) {
-  const normalizedVersion = normalizeVersion(currentVersion);
-  if (normalizedVersion === "0.0.0") {
+  const seenToken = getChangelogSeenToken(currentVersion);
+  if (seenToken === "0.0.0") {
     return false;
   }
 
@@ -256,21 +270,21 @@ export function getShouldAutoOpenChangelog(currentVersion, storage = null) {
     if (!resolvedStorage) {
       return false;
     }
-    return normalizeVersion(resolvedStorage.getItem(CHANGELOG_SEEN_VERSION_STORAGE_KEY)) !== normalizedVersion;
+    return resolvedStorage.getItem(CHANGELOG_SEEN_VERSION_STORAGE_KEY)?.trim() !== seenToken;
   } catch (_) {
     return false;
   }
 }
 
 export function markChangelogVersionSeen(currentVersion, storage = null) {
-  const normalizedVersion = normalizeVersion(currentVersion);
-  if (normalizedVersion === "0.0.0") {
+  const seenToken = getChangelogSeenToken(currentVersion);
+  if (seenToken === "0.0.0") {
     return;
   }
 
   try {
     const resolvedStorage = resolveStorage(storage);
-    resolvedStorage?.setItem?.(CHANGELOG_SEEN_VERSION_STORAGE_KEY, normalizedVersion);
+    resolvedStorage?.setItem?.(CHANGELOG_SEEN_VERSION_STORAGE_KEY, seenToken);
   } catch (_) {
   }
 }

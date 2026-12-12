@@ -98,11 +98,19 @@ export function ChangelogDialog({ open, mode = "history", onOpenChange, onShowHi
                 <section key={entry.version} className="grid gap-2">
                   <div className="text-sm font-semibold text-foreground">v{entry.version}</div>
                   <ul className="grid gap-1.5 pl-4 text-sm leading-6 text-muted-foreground">
-                    {entry.changes.map((change) => (
-                      <li key={change} className="list-disc">
-                        {change}
-                      </li>
-                    ))}
+                    {entry.changes.map((change) => {
+                      const { text, details } = typeof change === "string" ? { text: change } : change;
+                      return (
+                        <li key={text} className="list-disc">
+                          {text}
+                          {details?.length > 0 && (
+                            <ul className="my-1 grid list-[circle] gap-1 pl-4">
+                              {details.map((detail) => <li key={detail}>{detail}</li>)}
+                            </ul>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </section>
               ))}

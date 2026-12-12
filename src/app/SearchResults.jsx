@@ -38,7 +38,7 @@ import { LazyImage } from "@/components/ui/lazy-image";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { getBackendVersionFromResponse, selectDramaEpisodesByMode } from "@/app/app-utils";
+import { collectSelectedEpisodesFromDramas, getBackendVersionFromResponse, HISTORICAL_EPISODES_NOTICE, selectDramaEpisodesByMode } from "@/app/app-utils";
 import {
   fetchRankTrendAvailabilityData,
   fetchRankTrendData,
@@ -56,27 +56,6 @@ import { isMemberEpisode, isPaidEpisode } from "../../shared/episodeRules.js";
 
 function buildProxyImageUrl(url) {
   return url ? `/image-proxy?url=${encodeURIComponent(url)}` : "";
-}
-
-function collectSelectedEpisodes(dramas = []) {
-  const selectedEpisodes = [];
-  dramas.forEach((drama) => {
-    const dramaId = String(drama?.drama?.id ?? "").trim();
-    const dramaTitle = drama?.drama?.name || "";
-    const episodes = Array.isArray(drama?.episodes?.episode) ? drama.episodes.episode : [];
-    episodes.forEach((episode) => {
-      if (episode.selected) {
-        selectedEpisodes.push({
-          drama_id: dramaId,
-          sound_id: episode.sound_id,
-          drama_title: dramaTitle,
-          episode_title: episode.name,
-          duration: Number(episode.duration ?? 0),
-        });
-      }
-    });
-  });
-  return selectedEpisodes;
 }
 
 const metricLegendItems = [
@@ -382,8 +361,10 @@ export function SearchResults({
   const canToggleMetricLegend = typeof onToggleMetricLegend === "function";
   const showResultsHeader = platformTabs.length > 1 || canToggleMetricLegend;
   const showingCvResults = activePlatform === "cv";
-  const selectedDramaIdSet = new Set(actionResults.filter((result) => result.checked && !result.details_unavailable).map((result) => String(result.id)));
-  const batchDetailsUnavailable = selectedDramaCount > 0 && selectedDramaIdSet.size === 0;
+  const selectedDramaIdSet = new Set(actionResults.filter((result) =>
+    result.checked && !(isDesktopApp && result.details_unavailable)
+  ).map((result) => String(result.id)));
+  const batchImportUnavailable = selectedDramaCount > 0 && !selectedDramaIdSet.size;
   const trendLookupIds = useMemo(() => {
     const sourceResults = Array.isArray(allResults) && allResults.length > 0 ? allResults : results;
     return Array.from(
@@ -572,7 +553,7 @@ export function SearchResults({
   }
 
   function emitSelectionChange(nextDramas) {
-    onSelectionChange?.(collectSelectedEpisodes(nextDramas));
+    onSelectionChange?.(collectSelectedEpisodesFromDramas(nextDramas));
   }
 
   function setResultsMutator(mutator) {
@@ -596,9 +577,9 @@ export function SearchResults({
     emitSelectionChange(nextDramas);
   }
 
-  function getSelectedDramaIds() {
+  function getSelectedDramaIds(forImport = false) {
     return actionResults
-      .filter((result) => selectedDramaIdSet.has(String(result.id)))
+      .filter((result) => result.checked && (!forImport || selectedDramaIdSet.has(String(result.id))))
       .map((result) => (platform === "manbo" ? String(result.id) : Number(result.id)));
   }
 
@@ -763,7 +744,7 @@ export function SearchResults({
       toggleDrama(dramaId);
       return;
     }
-    if (item.details_unavailable) return;
+    if (isDesktopApp && item.details_unavailable) return;
     setImportingDramaIds((current) => new Set(current).add(dramaId));
     try {
       await onAddDramas?.([item.id], { autoCheck: true, expandImported: true, preserveScroll: true });
@@ -856,7 +837,7 @@ export function SearchResults({
       return;
     }
     if (checked) {
-      onAddDramas?.(getSelectedDramaIds(), {
+      onAddDramas?.(getSelectedDramaIds(true), {
         autoCheck: true,
         expandImported: true,
         selectMode: "paid",
@@ -966,7 +947,7 @@ export function SearchResults({
               <span className={batchSwitchVisualClass}>
                 <Switch
                   aria-label="切换全选付费"
-                  disabled={batchDetailsUnavailable}
+                  disabled={batchImportUnavailable}
                   size="sm"
                   checked={areSelectedDramaPaidEpisodesSelected()}
                   onCheckedChange={(checked) => setSelectedDramaPaidEpisodesSelected(Boolean(checked), { preserveViewport: true })}
@@ -981,8 +962,8 @@ export function SearchResults({
             </MobileBatchButton>
             <MobileBatchButton
               visualClassName={mobileManagementVisualClass}
-              disabled={batchDetailsUnavailable}
-              onClick={() => runMobileAction(() => onAddDramas?.(getSelectedDramaIds(), { scrollToDramaId: getFirstSelectedDramaId() }))}
+              disabled={batchImportUnavailable}
+              onClick={() => runMobileAction(() => onAddDramas?.(getSelectedDramaIds(true), { scrollToDramaId: getFirstSelectedDramaId() }))}
             >
               <ImportIcon data-icon="inline-start" />
               导入
@@ -991,7 +972,7 @@ export function SearchResults({
           <div className="grid grid-cols-3 gap-1">
             <MobileBatchButton
               variant="secondary"
-              disabled={statisticsActionsDisabled || batchDetailsUnavailable}
+              disabled={statisticsActionsDisabled}
               onClick={() => runMobileAction(() => onStartRevenueEstimate?.(getSelectedDramaIds()))}
             >
               <HandCoinsIcon data-icon="inline-start" />
@@ -1047,7 +1028,7 @@ export function SearchResults({
           <label className={desktopBatchControlClass}>
             <Switch
               aria-label="切换全选付费"
-                disabled={batchDetailsUnavailable}
+                disabled={batchImportUnavailable}
               checked={areSelectedDramaPaidEpisodesSelected()}
               onCheckedChange={(checked) => setSelectedDramaPaidEpisodesSelected(Boolean(checked))}
               className="data-checked:bg-primary data-unchecked:bg-muted"
@@ -1071,10 +1052,10 @@ export function SearchResults({
           <Button
             variant="outline"
             className={actionButtonBaseClass}
-            disabled={batchDetailsUnavailable}
+            disabled={batchImportUnavailable}
             onClick={() => {
               setMobileActionsOpen(false);
-              onAddDramas?.(getSelectedDramaIds());
+              onAddDramas?.(getSelectedDramaIds(true));
             }}
           >
             <ImportIcon data-icon="inline-start" />
@@ -1086,7 +1067,7 @@ export function SearchResults({
           <Button
             variant="secondary"
             className={actionButtonBaseClass}
-            disabled={statisticsActionsDisabled || batchDetailsUnavailable}
+            disabled={statisticsActionsDisabled}
             onClick={() => {
               setMobileActionsOpen(false);
               onStartRevenueEstimate?.(getSelectedDramaIds());
@@ -1186,7 +1167,7 @@ export function SearchResults({
               const allEpisodesSelected = importedDrama ? areAllEpisodesSelected(item.id) : false;
               const paidEpisodesSelected = importedDrama ? arePaidEpisodesSelected(item.id) : false;
               const importingDrama = importingDramaIds.has(String(item.id));
-              const detailsUnavailable = item.details_unavailable === true;
+              const desktopDetailsUnavailable = isDesktopApp && item.details_unavailable;
               const importActionLabel = importingDrama
                 ? "正在导入分集"
                 : importedDrama
@@ -1294,8 +1275,8 @@ export function SearchResults({
                           variant={importedDrama ? "outline" : "default"}
                           className={resultActionButtonClass}
                           aria-label={importActionLabel}
-                          title={detailsUnavailable && !importedDrama ? "分集暂不可用" : importActionLabel}
-                          disabled={importingDrama || (detailsUnavailable && !importedDrama)}
+                          title={importActionLabel}
+                          disabled={importingDrama || (desktopDetailsUnavailable && !importedDrama)}
                           onClick={() => importOrToggleDrama(item)}
                         >
                           {importingDrama ? (
@@ -1354,7 +1335,7 @@ export function SearchResults({
                           className={resultActionButtonClass}
                           aria-label="统计付费ID"
                           title="付费ID"
-                          disabled={statisticsActionsDisabled || detailsUnavailable}
+                          disabled={statisticsActionsDisabled || desktopDetailsUnavailable}
                           onClick={() => onStartDramaPaidIdStatistics?.(
                             getResultDramaId(item),
                             { source: `${getResultDramaId(item)}payID` }
@@ -1394,7 +1375,7 @@ export function SearchResults({
                               </>
                             ) : null}
                             <DropdownMenuItem
-                              disabled={statisticsActionsDisabled || detailsUnavailable}
+                              disabled={statisticsActionsDisabled}
                               onSelect={() => onStartRevenueEstimate?.([getResultDramaId(item)], { source: `${getResultDramaId(item)}earn` })}
                             >
                               <HandCoinsIcon aria-hidden="true" />
@@ -1415,7 +1396,6 @@ export function SearchResults({
                         </DropdownMenu>
                       </SearchResultActionLayout>
                     </div>
-                    {detailsUnavailable ? <p className="text-xs text-muted-foreground">分集暂不可用</p> : null}
 
                     {!isDesktopApp && canShowTrend && trendDialog.open && String(trendDialog.item?.id) === String(item.id) ? (
                       <LazyRankTrendDialog
@@ -1433,6 +1413,9 @@ export function SearchResults({
                       <>
                         <div className="border-t border-dotted border-border/80" />
                         <div className="border-y border-border/70 lg:rounded-[calc(var(--radius)-0.05rem)] lg:border lg:bg-muted/12">
+                          {importedDrama.historical_episodes ? (
+                            <p className="p-2 text-xs text-muted-foreground">{HISTORICAL_EPISODES_NOTICE}</p>
+                          ) : null}
                           <div className="max-h-[22rem] divide-y divide-border overflow-y-auto sm:max-h-[28rem] lg:grid lg:gap-px lg:divide-y-0 lg:bg-border">
                             {getEpisodes(item.id).map((episode) => (
                             <div

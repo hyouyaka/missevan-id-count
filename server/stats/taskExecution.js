@@ -75,6 +75,11 @@ function buildEpisodeDetailKey(platform, dramaId, episodeId) {
   return `${String(platform ?? "").trim()}:${String(dramaId ?? "").trim()}:${String(episodeId ?? "").trim()}`;
 }
 
+function getHistoricalEpisodeDramaIds(episodes) {
+  return new Set(episodes.filter((episode) => episode.historical_episodes === true)
+    .map((episode) => String(episode.drama_id ?? "").trim()).filter(Boolean));
+}
+
 async function getMissevanOverflowTotalDanmaku(missevanClient, soundId, signal) {
   try {
     const summary = await missevanClient.getSoundSummary(soundId, {
@@ -101,6 +106,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
     buildMissevanPlayCountWorkPlan,
     computeMissevanRevenueMetrics,
     fetchManboSetSummary,
+    loadMissevanHistoricalPlayCountRecords,
     isAccessDeniedError,
     isLikelyManboDanmakuOverflow,
     isManboMemberDramaInfo,
@@ -346,6 +352,15 @@ export function createStatsTaskExecutor(dependencies = {}) {
   async function executeMissevanIdTask(task) {
     const episodes = Array.isArray(task.episodes) ? task.episodes : [];
     const dramaMap = buildIdDramaMap(episodes);
+    const historicalDramaIds = getHistoricalEpisodeDramaIds(episodes);
+    const getIdResults = () => Array.from(dramaMap.values()).map((drama) => ({
+      dramaId: drama.dramaId,
+      title: drama.title,
+      selectedEpisodeCount: drama.selectedEpisodeCount,
+      danmaku: drama.danmaku,
+      users: drama.userSet.size,
+      ...(historicalDramaIds.has(drama.dramaId) ? { historicalEpisodes: true } : {}),
+    }));
     const allUsers = new Set();
     const episodeDetails = new Map();
 
@@ -366,13 +381,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
         currentAction: "访问受限",
         totalUsers: 0,
         result: {
-          idResults: Array.from(dramaMap.values()).map((drama) => ({
-            dramaId: drama.dramaId,
-            title: drama.title,
-            selectedEpisodeCount: drama.selectedEpisodeCount,
-            danmaku: drama.danmaku,
-            users: drama.userSet.size,
-          })),
+          idResults: getIdResults(),
           episodeDetails: [],
           totalDanmaku: 0,
           totalUsers: 0,
@@ -487,13 +496,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
       return finalizeCancelledTask(task, {
         totalUsers: allUsers.size,
         result: {
-          idResults: Array.from(dramaMap.values()).map((drama) => ({
-            dramaId: drama.dramaId,
-            title: drama.title,
-            selectedEpisodeCount: drama.selectedEpisodeCount,
-            danmaku: drama.danmaku,
-            users: drama.userSet.size,
-          })),
+          idResults: getIdResults(),
           episodeDetails: Array.from(episodeDetails.values()),
           totalDanmaku: task.totalDanmaku,
           totalUsers: allUsers.size,
@@ -512,13 +515,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
           : "统计完成",
       totalUsers: allUsers.size,
       result: {
-        idResults: Array.from(dramaMap.values()).map((drama) => ({
-          dramaId: drama.dramaId,
-          title: drama.title,
-          selectedEpisodeCount: drama.selectedEpisodeCount,
-          danmaku: drama.danmaku,
-          users: drama.userSet.size,
-        })),
+        idResults: getIdResults(),
         episodeDetails: Array.from(episodeDetails.values()),
         totalDanmaku: task.totalDanmaku,
         totalUsers: allUsers.size,
@@ -685,11 +682,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
 
   async function executeMissevanPlayCountTask(task) {
     const episodes = Array.isArray(task.episodes) ? task.episodes : [];
-    const workPlan = buildMissevanPlayCountWorkPlan({
-      selectedEpisodes: episodes,
-      playCountDramas: task.playCountDramas,
-    });
-
+    const historicalDramaIds = getHistoricalEpisodeDramaIds(episodes);
     reportStatsTask(task, {
       status: "running",
       currentAction: "开始统计播放量",
@@ -697,7 +690,17 @@ export function createStatsTaskExecutor(dependencies = {}) {
     });
 
     await refreshMissevanCooldownState();
-    if (shouldBlockMissevanAccessForCooldown()) {
+    if (task.cancelled || task.abortSignal?.aborted) return finalizeCancelledTask(task);
+    const accessBlocked = shouldBlockMissevanAccessForCooldown();
+    const historicalRecords = historicalDramaIds.size && !accessBlocked
+      ? await loadMissevanHistoricalPlayCountRecords(task.abortSignal)
+      : undefined;
+    const workPlan = buildMissevanPlayCountWorkPlan({
+      selectedEpisodes: episodes,
+      playCountDramas: task.playCountDramas,
+      historicalRecords,
+    });
+    if (accessBlocked) {
       task.accessDenied = true;
       return reportStatsTask(task, {
         status: "completed",
@@ -713,6 +716,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
             calculationMode: drama.calculationMode,
             playCountTotal: drama.playCountTotal,
             playCountFailed: true,
+            ...(historicalDramaIds.has(drama.dramaId) ? { historicalEpisodes: true } : {}),
           })),
           playCountSelectedEpisodeCount: task.totalCount,
           playCountTotal: 0,
@@ -722,6 +726,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
     }
 
     const requestTotal = Math.max(1, Number(workPlan.totalRequestCount ?? 0) || 0);
+    const processedDramas = new Set();
     for (const drama of workPlan.dramas) {
       if (task.cancelled || task.accessDenied) {
         break;
@@ -734,9 +739,21 @@ export function createStatsTaskExecutor(dependencies = {}) {
         }
         const soundId = Number(episode?.sound_id ?? 0);
         try {
-          const summary = await missevanClient.getSoundSummary(soundId, {
-            signal: task.abortSignal,
-          });
+          let summary;
+          if (drama.calculationMode === "historical_drama_total") {
+            const info = await missevanClient.getDramaInfo(drama.dramaId, soundId, {
+              signal: task.abortSignal,
+              allowPlaybackFallback: true,
+              soundMetricsOnly: true,
+            });
+            const viewCount = info?.drama?.view_count;
+            summary = { view_count: viewCount, playCountFailed: viewCount == null };
+          } else {
+            summary = await missevanClient.getSoundSummary(soundId, {
+              signal: task.abortSignal,
+              ...(historicalDramaIds.has(drama.dramaId) ? { requirePlayCount: true } : {}),
+            });
+          }
           writeWatchCountUsageLog({
             episode,
             summary,
@@ -777,6 +794,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
         drama,
         resolveMissevanPlayCountDramaTotal(drama, requestedPlayCountTotal, drama.playCountFailed)
       );
+      processedDramas.add(drama);
     }
 
     if (task.cancelled) {
@@ -791,7 +809,9 @@ export function createStatsTaskExecutor(dependencies = {}) {
       requestEpisodeCount: drama.requestEpisodeCount,
       calculationMode: drama.calculationMode,
       playCountTotal: drama.playCountTotal,
-      playCountFailed: drama.playCountFailed,
+      playCountFailed: drama.playCountFailed ||
+        (task.accessDenied && historicalDramaIds.has(drama.dramaId) && !processedDramas.has(drama)),
+      ...(historicalDramaIds.has(drama.dramaId) ? { historicalEpisodes: true } : {}),
     }));
     const playCountTotal = playCountResults.reduce((sum, episode) => {
       return episode.playCountFailed ? sum : sum + Number(episode.playCountTotal ?? 0);
@@ -887,6 +907,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
 
   async function executeMissevanRevenueTask(task) {
     const dramaIds = Array.isArray(task.dramaIds) ? task.dramaIds : [];
+    const historicalRevenueDramaIds = new Set(task.historicalRevenueDramaIds ?? []);
     const results = [];
     const episodeDetails = new Map();
     initializeRevenueProgress(task, dramaIds);
@@ -922,10 +943,14 @@ export function createStatsTaskExecutor(dependencies = {}) {
       try {
         const dramaInfo = await missevanClient.getDramaInfo(dramaId, null, {
           signal: task.abortSignal,
+          allowHistoricalRevenue: true,
+          ...(historicalRevenueDramaIds.has(dramaId) ? { useHistoricalRevenue: true } : {}),
         });
         if (!dramaInfo?.drama) throw new Error("剧集详情暂不可用");
         title = dramaInfo?.drama?.name || title;
-        const viewCount = Number(dramaInfo?.drama?.view_count ?? 0);
+        const rewardOnlyFallback = dramaInfo.reward_only_fallback === true;
+        const historicalRevenue = dramaInfo.historical_revenue === true;
+        const viewCount = historicalRevenue ? null : Number(dramaInfo?.drama?.view_count ?? 0);
         const price = Number(dramaInfo?.drama?.price ?? 0);
         const memberPrice = Number(dramaInfo?.drama?.member_price ?? 0);
         const rewardMeta = await missevanClient
@@ -933,13 +958,15 @@ export function createStatsTaskExecutor(dependencies = {}) {
           .catch(() => null);
         const rewardNum = normalizeOptionalFiniteNumber(rewardMeta?.reward_num);
         const isMember = Boolean(dramaInfo?.drama?.is_member) || Number(dramaInfo?.drama?.vip ?? 0) === 1;
-        const payType = normalizeMissevanPayType(dramaInfo?.drama?.pay_type ?? dramaInfo?.drama?.payType);
+        const payType = rewardOnlyFallback
+          ? 0
+          : normalizeMissevanPayType(dramaInfo?.drama?.pay_type ?? dramaInfo?.drama?.payType);
         const revenueInfo = resolveMissevanRevenueType({
           payTypeRaw: payType,
           vip: dramaInfo?.drama?.vip,
           isMember,
         });
-        const paidEpisodes = getRevenueEpisodesForDrama("missevan", dramaInfo, { revenueType: revenueInfo.revenueType });
+        const paidEpisodes = rewardOnlyFallback ? [] : getRevenueEpisodesForDrama("missevan", dramaInfo, { revenueType: revenueInfo.revenueType });
         dramaUnit = createRevenueDramaUnit(task, title, paidEpisodes.length, 2);
         task.progressTotalUnits += Math.max(0, dramaUnit.totalUnits - 1);
         advanceRevenueProgress(task, 1, `正在统计收益：${title} / 详情`);
@@ -1081,18 +1108,23 @@ export function createStatsTaskExecutor(dependencies = {}) {
         const summaryPriceMultiplier = revenueMetrics.revenueType === "episode"
           ? revenueMetrics.paidEpisodeCount
           : 1;
+        const subtitle = rewardOnlyFallback
+          ? `${title} / 历史价格或付费分集缺失，仅计算打赏`
+          : revenueMetrics.revenueType === "reward_only"
+            ? `${title} / ${historicalRevenue ? "历史记录为 VIP 剧，" : ""}仅计算打赏`
+            : revenueMetrics.revenueType === "episode"
+              ? `${title} / 单集付费 ${price} 钻石`
+              : isMember
+                ? `${title} / ${price}（会员${memberPrice}）钻石`
+                : `${title} / ${price} 钻石`;
 
         results.push({
           dramaId,
           platform: "missevan",
           title,
-          subtitle: revenueMetrics.revenueType === "reward_only"
-            ? `${title} / 仅计算打赏`
-            : revenueMetrics.revenueType === "episode"
-              ? `${title} / 单集付费 ${price} 钻石`
-              : isMember
-                ? `${title} / ${price}（会员${memberPrice}）钻石`
-                : `${title} / ${price} 钻石`,
+          subtitle: historicalRevenue && paidEpisodes.length ? `${subtitle}（历史价格）` : subtitle,
+          ...(historicalRevenue ? { historicalRevenue: true } : {}),
+          ...(historicalRevenue && paidEpisodes.length ? { historicalEpisodes: true } : {}),
           viewCount,
           price,
           memberPrice,
@@ -1101,7 +1133,7 @@ export function createStatsTaskExecutor(dependencies = {}) {
           includeInSummaryPrice: price > 0 && revenueMetrics.revenueType !== "reward_only",
           currencyUnit: "钻石",
           summaryRevenueMode: revenueMetrics.summaryRevenueMode,
-          payType: revenueMetrics.payType,
+          payType: rewardOnlyFallback ? null : revenueMetrics.payType,
           revenueType: revenueMetrics.revenueType,
           paidUserIds: Array.from(userSet),
           paidUserCount: revenueMetrics.paidUserCount,

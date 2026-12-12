@@ -28,6 +28,26 @@ const {
   shouldPersistAccessDeniedCooldownForEnv,
 } = await import("./server.js");
 
+test("historical playback uses the drama total only for the exact Upstash catalog", () => {
+  const historicalRecords = new Map([["42", { soundIds: ["71", "72", "73"] }]]);
+  const planFor = (ids) => buildMissevanPlayCountWorkPlan({
+    selectedEpisodes: ids.map((sound_id) => ({ drama_id: "42", sound_id, historical_episodes: true })),
+    playCountDramas: [{ drama_id: "42", total_view_count: 500, episodes: [71, 72, 73].map((sound_id) => ({ sound_id })) }],
+    historicalRecords,
+  });
+  const full = planFor([73, 71, 72]);
+  assert.equal(full.dramas[0].calculationMode, "historical_drama_total");
+  assert.equal(full.dramas[0].selectedEpisodeCount, 3);
+  assert.equal(full.totalRequestCount, 1);
+  for (const ids of [[71, 72], [71, 72, 99]]) {
+    const partial = planFor(ids);
+    assert.equal(partial.dramas[0].calculationMode, "selected_sum");
+    assert.equal(partial.dramas[0].totalEpisodeCount, 3);
+    assert.deepEqual(partial.dramas[0].requestEpisodes.map(({ sound_id }) => Number(sound_id)), ids);
+    assert.equal(partial.totalRequestCount, ids.length);
+  }
+});
+
 test("request timeout signal also follows task cancellation", () => {
   const taskController = new AbortController();
   const timeout = createTimeoutSignal(10_000, taskController.signal);

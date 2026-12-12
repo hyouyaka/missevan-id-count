@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { getChangelogSeenToken } from "../src/app/changelog.js";
 import AxeBuilder from "@axe-core/playwright";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -14,7 +15,7 @@ const json = (route, body) => route.fulfill({ status: 200, contentType: "applica
 
 async function setup(page) {
   const calls = { suggestions: 0, searches: 0, cardBodies: [], profiles: [], usageBodies: [] };
-  await page.addInitScript((appVersion) => localStorage.setItem("missevan-changelog-seen-version", appVersion), version);
+  await page.addInitScript((token) => localStorage.setItem("missevan-changelog-seen-version", token), getChangelogSeenToken(version));
   await page.route("**/search-suggestions?**", (route) => {
     calls.suggestions++;
     return json(route, { suggestions: candidates });

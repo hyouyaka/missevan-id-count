@@ -2,6 +2,7 @@ export function registerMissevanRoutes(router, {
   desktopApp = false,
   buildMissevanDramaCardFromInput,
   buildMissevanSearchFallbackCard,
+  createRequestAbortContext,
   dedupeMissevanDramaCardResults,
   ensureInfoStoreLoaded,
   ensureMissevanEnabled,
@@ -15,6 +16,7 @@ export function registerMissevanRoutes(router, {
   fireAndForget,
   isAccessDeniedError,
   isMissevanAccessDenied,
+  loadMissevanHistoricalEpisodeTitles,
   logger,
   missevanInfoStore,
   normalizeDramaCardUsageAction,
@@ -143,50 +145,63 @@ export function registerMissevanRoutes(router, {
     const ids = normalizeDramaIds(req.body.drama_ids || []);
     const soundIdMap = req.body.sound_id_map || {};
     const forceRefresh = req.body?.force_refresh === true;
+    const allowPaidIdFallback = req.body?.allow_paid_id_fallback === true;
+    const allowHistoricalRevenue = req.body?.allow_historical_revenue === true;
+    const skipHistoricalEpisodeTitles = allowHistoricalRevenue && req.body?.skip_historical_episode_titles === true;
+    const allowHistoricalEpisodes = !allowPaidIdFallback && !allowHistoricalRevenue && req.body?.allow_historical_episodes === true;
     const results = [];
+    const { signal, cleanup } = createRequestAbortContext(req, res);
+    let historicalEpisodeTitles;
+    const getHistoricalEpisodeTitles = () => {
+      historicalEpisodeTitles ??= loadMissevanHistoricalEpisodeTitles(signal);
+      return historicalEpisodeTitles;
+    };
 
-    await refreshMissevanCooldownState();
-    let stoppedByAccessDenied = false;
-    let stopIndex = ids.length;
-    for (let index = 0; index < ids.length; index += 1) {
-      const id = ids[index];
-      try {
-        const soundId = Number(soundIdMap[String(id)] ?? soundIdMap[id] ?? 0);
-        const info = await fetchDramaInfo(id, soundId > 0 ? soundId : null, {
-          forceRefresh,
-        });
-
-        if (info) {
-          results.push({
-            success: true,
-            id,
-            info,
+    try {
+      if (signal.aborted) return;
+      await refreshMissevanCooldownState();
+      for (const [index, id] of ids.entries()) {
+        if (signal.aborted) return;
+        try {
+          const soundId = Number(soundIdMap[String(id)] ?? soundIdMap[id] ?? 0);
+          const info = await fetchDramaInfo(id, soundId > 0 ? soundId : null, {
+            forceRefresh,
+            allowPaidIdFallback,
+            allowHistoricalEpisodes,
+            allowHistoricalRevenue,
+            skipHistoricalEpisodeTitles,
+            getHistoricalEpisodeTitles,
+            signal,
           });
-        } else {
-          results.push({ success: false, id, accessDenied: false });
-        }
-      } catch (error) {
-        const accessDenied = isMissevanAccessDenied(error);
-        void logger.error("missevan_drama_fetch_failed", error, {
-          platform: "missevan",
-          dramaId: id,
-        });
-        results.push({ success: false, id, accessDenied });
-        if (accessDenied) {
-          stoppedByAccessDenied = true;
-          stopIndex = index + 1;
-          break;
+
+          if (signal.aborted) return;
+          results.push(info ? { success: true, id, info } : { success: false, id, accessDenied: false });
+        } catch (error) {
+          if (signal.aborted) return;
+          const accessDenied = isMissevanAccessDenied(error);
+          void logger.error("missevan_drama_fetch_failed", error, {
+            platform: "missevan",
+            dramaId: id,
+          });
+          results.push({
+            success: false,
+            id,
+            accessDenied,
+            ...(error?.catalogForbidden ? { catalog_forbidden: true } : {}),
+            ...(error?.historicalCard ? { historical_card: error.historicalCard } : {}),
+          });
+          if (accessDenied) {
+            ids.slice(index + 1).forEach((remainingId) => {
+              results.push({ success: false, id: remainingId, accessDenied: true });
+            });
+            break;
+          }
         }
       }
+      if (!signal.aborted) return res.json(results);
+    } finally {
+      cleanup();
     }
-
-    if (stoppedByAccessDenied) {
-      ids.slice(stopIndex).forEach((id) => {
-        results.push({ success: false, id, accessDenied: true });
-      });
-    }
-
-    return res.json(results);
   });
 
   router.post("/getsoundsummary", expensiveDataLimiter, async (req, res) => {

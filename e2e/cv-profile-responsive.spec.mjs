@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { getChangelogSeenToken } from "../src/app/changelog.js";
 
 const appVersion = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8")
@@ -114,9 +115,9 @@ profileResponse.works.forEach((work) => {
 });
 
 async function mockCvProfilePage(page) {
-  await page.addInitScript((version) => {
-    window.localStorage.setItem("missevan-changelog-seen-version", version);
-  }, appVersion);
+  await page.addInitScript((token) => {
+    window.localStorage.setItem("missevan-changelog-seen-version", token);
+  }, getChangelogSeenToken(appVersion));
   await page.route("**/cv-profile?**", (route) =>
     route.fulfill({
       status: 200,
@@ -412,9 +413,9 @@ for (const { width, count } of [
 }
 
 test("rank view logs follow the visible single-rank or all-ranks layout", async ({ page }) => {
-  await page.addInitScript((version) => {
-    window.localStorage.setItem("missevan-changelog-seen-version", version);
-  }, appVersion);
+  await page.addInitScript((token) => {
+    window.localStorage.setItem("missevan-changelog-seen-version", token);
+  }, getChangelogSeenToken(appVersion));
   const logs = [];
   await page.route("**/usage-log**", async (route) => {
     const payload = route.request().postDataJSON();
@@ -455,9 +456,9 @@ test("rank view logs follow the visible single-rank or all-ranks layout", async 
 });
 
 test("labor ranks keep series-first metrics and independent dates on both platforms", async ({ page }, testInfo) => {
-  await page.addInitScript((version) => {
-    window.localStorage.setItem("missevan-changelog-seen-version", version);
-  }, appVersion);
+  await page.addInitScript((token) => {
+    window.localStorage.setItem("missevan-changelog-seen-version", token);
+  }, getChangelogSeenToken(appVersion));
   const cvKey = (id) => `person:00000000-0000-4000-8000-${String(id).padStart(12, "0")}`;
   const payload = {
     success: true, schemaVersion: 9, updatedAt: "2026-11-13T12:00:00Z",
@@ -529,9 +530,9 @@ test("labor ranks keep series-first metrics and independent dates on both platfo
 });
 
 test("CV rank series cards expand inline at all viewport widths", async ({ page }, testInfo) => {
-  await page.addInitScript((version) => {
-    window.localStorage.setItem("missevan-changelog-seen-version", version);
-  }, appVersion);
+  await page.addInitScript((token) => {
+    window.localStorage.setItem("missevan-changelog-seen-version", token);
+  }, getChangelogSeenToken(appVersion));
   const works = [
     { platform: "missevan", dramaId: "101", title: "榜单第一季", viewCount: 5000, mainCvs: ["CV甲", "CV乙"], seriesId: "rank-series", seriesTitle: "榜单系列" },
     { platform: "missevan", dramaId: "102", title: "榜单第二季", viewCount: 4000, mainCvs: ["CV乙", "CV丙"], seriesId: "rank-series", seriesTitle: "榜单系列" },

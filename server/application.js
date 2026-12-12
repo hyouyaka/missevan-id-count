@@ -795,6 +795,7 @@ statsTaskExecutor = createStatsTaskExecutor({
   buildPlayCountDramaMap,
   computeMissevanRevenueMetrics,
   fetchManboSetSummary,
+  loadMissevanHistoricalPlayCountRecords,
   isAccessDeniedError,
   isLikelyManboDanmakuOverflow,
   isManboMemberDramaInfo,
@@ -5628,6 +5629,14 @@ function normalizeMissevanSeasonRecord(node, fallbackSeriesTitle = "", seasonKey
     aliases,
     dramaId,
     soundIds: normalizeStringIdArray(node?.soundIds, 500),
+    ...(Array.isArray(node?.paidSoundIds) ? {
+      paidSoundIds: normalizeStringIdArray(node.paidSoundIds, 500)
+        .map(Number)
+        .filter((id) => Number.isSafeInteger(id) && id > 0),
+    } : {}),
+    price: normalizeMissevanNonnegativeNumber(node?.price),
+    vipPrice: normalizeMissevanNonnegativeNumber(node?.vip_price),
+    episodePrice: normalizeMissevanNonnegativeNumber(node?.episode_price),
     maincvs: normalizeNumericArray(node?.maincvs, 20),
     type: normalizeOptionalFiniteNumber(node?.type),
     cvroles,
@@ -5966,6 +5975,13 @@ async function ensureInfoStoreReadyForSearch(store) {
       });
     });
   }
+  return store;
+}
+
+async function waitForMissevanInfoStore(signal) {
+  signal?.throwIfAborted();
+  const store = await waitForPromiseWithSignal(ensureInfoStoreReadyForSearch(missevanInfoStore), signal);
+  signal?.throwIfAborted();
   return store;
 }
 
@@ -7727,7 +7743,10 @@ async function hydrateMissevanApiSearchRecord(record) {
   const fallbackCard = buildMissevanApiSearchFallbackCard(record);
 
   try {
-    const info = await fetchDramaInfo(record.dramaId, null, { allowPlaybackFallback: true });
+    const info = await fetchDramaInfo(record.dramaId, null, {
+      allowPlaybackFallback: true,
+      includeSubscriptionMetric: true,
+    });
     if (!info?.drama) {
       return fallbackCard;
     }
@@ -7749,12 +7768,12 @@ async function hydrateMissevanApiSearchRecord(record) {
     }
 
     const mainCvs = getMissevanApiCvNames(info, 2);
-    const viewCount = Number(info.drama.view_count ?? 0);
+    const viewCount = info.drama.view_count;
     const card = {
       ...fallbackCard,
       cover: info.drama.cover || fallbackCard.cover,
       view_count: viewCount,
-      playCountWan: formatPlayCountWan(viewCount),
+      playCountWan: viewCount == null ? "" : formatPlayCountWan(viewCount),
       vip: Number(info.drama.vip ?? 0),
       price: Number(info.drama.price ?? 0),
       member_price: Number(info.drama.member_price ?? 0),
@@ -7793,8 +7812,9 @@ async function hydrateMissevanApiSearchRecord(record) {
 }
 
 function addMissevanSearchPlayback(card, info) {
-  const { view_count: viewCount } = info.drama;
-  return { ...card, view_count: viewCount, playCountWan: formatPlayCountWan(viewCount),
+  const { view_count: viewCount, subscription_num: subscriptionNum } = info.drama;
+  return { ...card, view_count: viewCount, subscription_num: subscriptionNum,
+    playCountWan: viewCount == null ? "" : formatPlayCountWan(viewCount),
     ...(info.detailsUnavailable ? { details_unavailable: true } : {}) };
 }
 
@@ -8923,6 +8943,9 @@ async function fetchMissevanWithFallbackChain(url, options = {}, details = {}) {
         }
         break;
       }
+      if (options.stopOnForbidden && error?.status === 403) {
+        throw error;
+      }
     }
   }
 
@@ -9311,7 +9334,7 @@ async function fetchJsonWithRetry(url, retries = 2, delayMs = 250, options = {})
       }
 
       lastError = error;
-      if (options.signal?.aborted) {
+      if (options.signal?.aborted || (options.stopOnForbidden && error?.status === 403)) {
         throw error;
       }
       if (attempt < retries) {
@@ -9677,8 +9700,13 @@ async function fetchSoundSummary(soundId, options = {}) {
     250,
     buildMissevanRequestOptions(options)
   );
+  if (data?.success === false) {
+    throw new Error(normalizeTextValue(data.info?.message) || "音频详情暂不可用");
+  }
   const sound = data?.info?.sound || data?.info || {};
-  const viewCount = Number(sound.view_count ?? 0);
+  const viewCount = options.requirePlayCount === true
+    ? normalizeMissevanNonnegativeNumber(sound.view_count)
+    : Number(sound.view_count ?? 0);
   const duration = Number(sound.duration ?? 0);
   const rawCommentCount = sound.comment_count;
   const commentCount =
@@ -9690,11 +9718,11 @@ async function fetchSoundSummary(soundId, options = {}) {
     sound_id: Number(soundId),
     success: true,
     view_count: viewCount,
-    viewCountWan: sound.view_count_formatted || formatPlayCountWan(viewCount),
+    viewCountWan: viewCount == null ? "" : sound.view_count_formatted || formatPlayCountWan(viewCount),
     duration,
     comment_count:
       Number.isFinite(commentCount) && commentCount >= 0 ? commentCount : null,
-    playCountFailed: false,
+    playCountFailed: options.requirePlayCount === true && viewCount == null,
     accessDenied: false,
     error: "",
     cached: false,
@@ -9729,37 +9757,177 @@ function writeWatchCountUsageLog({
   });
 }
 
+async function loadMissevanHistoricalEpisodeTitles(signal) {
+  signal?.throwIfAborted();
+  if (!runtimePolicy.cloudData || !upstashClient.enabled) return {};
+  try {
+    const raw = await upstashClient.command(["GET", "missevan:patchinfo:v2"], {
+      signal,
+      timeoutMs: 5_000,
+    });
+    return (typeof raw === "string" ? JSON.parse(raw) : raw) ?? {};
+  } catch (error) {
+    signal?.throwIfAborted();
+    void logger.warn("missevan_historical_episode_titles_unavailable", {
+      platform: "missevan",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+    return {};
+  }
+}
+
+async function fetchMissevanHistoricalDramaInfo(dramaId, options) {
+  const store = await waitForMissevanInfoStore(options.signal);
+  const record = store.byDramaId.get(String(Number(dramaId)));
+  const paidIds = record?.paidSoundIds ? new Set(record.paidSoundIds) : null;
+  const libraryCard = record ? buildMissevanSearchFallbackCard(record) : null;
+  const primarySoundId = libraryCard?.sound_id;
+  const historicalCard = libraryCard ? {
+    ...libraryCard,
+    sound_id: Number.isSafeInteger(primarySoundId) && primarySoundId > 0
+      ? primarySoundId
+      : paidIds?.values().next().value ?? null,
+    details_unavailable: true,
+    metrics_by_sound: true,
+  } : null;
+
+  const drama = { id: Number(dramaId), name: record?.title };
+  const historicalRevenue = options.allowHistoricalRevenue || options.useHistoricalRevenue;
+  const isMember = Boolean(record?.is_member || record?.vipPrice > 0);
+  const episodePrice = record?.episodePrice ?? 0;
+  const seasonPrice = record?.price ?? 0;
+  const price = episodePrice || seasonPrice;
+  const rewardOnlyFallback = historicalRevenue && !isMember && !(price > 0 && paidIds?.size);
+  if (historicalRevenue) {
+    Object.assign(drama, {
+      pay_type: isMember ? 0 : episodePrice > 0 ? 1 : seasonPrice > 0 ? 2 : null,
+      price: isMember ? 0 : price,
+      member_price: record?.vipPrice ?? 0,
+      is_member: isMember,
+    });
+  }
+  const soundIds = historicalRevenue && (isMember || rewardOnlyFallback)
+    ? []
+    : options.allowHistoricalEpisodes
+      ? Array.from(new Set((record?.soundIds ?? []).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0)))
+      : Array.from(paidIds ?? []);
+  const titleSnapshot = soundIds.length && !options.skipHistoricalEpisodeTitles
+    ? await (options.getHistoricalEpisodeTitles ?? loadMissevanHistoricalEpisodeTitles)(options.signal)
+    : {};
+  options.signal?.throwIfAborted();
+  const titles = titleSnapshot[drama.id] ?? {};
+  return {
+    historical_episodes: soundIds.length > 0,
+    ...(options.allowPaidIdFallback ? { paid_id_fallback: true } : {}),
+    ...(historicalRevenue ? { historical_revenue: true, reward_only_fallback: rewardOnlyFallback } : {}),
+    historical_card: historicalCard,
+    drama,
+    episodes: {
+      episode: soundIds.map((id) => ({
+        sound_id: id,
+        name: normalizeTextValue(titles[id]) || "分集标题暂不可用",
+        need_pay: paidIds ? Number(paidIds.has(id)) : null,
+        ...(!paidIds ? { payment_status_unknown: true } : {}),
+      })),
+    },
+  };
+}
+
+function didSearchCardMetricsTimeOut({ signal, metricsRequestSignal }) {
+  return signal?.aborted === true && metricsRequestSignal?.aborted === false;
+}
+
 async function fetchDramaInfo(dramaId, soundId = null, options = {}) {
   if (!dramaId) return fetchMissevanDramaInfo(dramaId, soundId, options);
-  if (!options.allowPlaybackFallback && !soundId) return fetchMissevanDramaInfo(dramaId, null, options);
+  if (options.useHistoricalRevenue) return fetchMissevanHistoricalDramaInfo(dramaId, options);
+  const allowForbiddenFallback = options.allowPaidIdFallback || options.allowHistoricalEpisodes || options.allowHistoricalRevenue;
+  if (!options.allowPlaybackFallback && !allowForbiddenFallback && !soundId) {
+    return fetchMissevanDramaInfo(dramaId, null, options);
+  }
 
   let firstError;
+  let partialMetrics = null;
   try {
-    const info = await fetchMissevanDramaInfo(dramaId, null, options);
-    if (info && (options.allowPlaybackFallback || info.episodes.episode.length)) return info;
+    const info = options.soundMetricsOnly
+      ? null
+      : await fetchMissevanDramaInfo(dramaId, null, { ...options, stopOnForbidden: allowForbiddenFallback });
+    if (info && (options.allowPlaybackFallback || !soundId || info.episodes.episode.length)) {
+      if (!options.includeSubscriptionMetric || info.drama.view_count != null) return info;
+      partialMetrics = info;
+    }
   } catch (error) {
     if (options.signal?.aborted || isMissevanAccessDenied(error)) throw error;
+    if (allowForbiddenFallback && Number(error?.status) === 403) {
+      const historical = await fetchMissevanHistoricalDramaInfo(dramaId, options);
+      if (historical.historical_revenue || historical.historical_episodes) return historical;
+      error.catalogForbidden = true;
+      error.historicalCard = historical.historical_card;
+      throw error;
+    }
     firstError = error;
   }
 
   let fallbackSoundIds = normalizeStringIdArray([soundId], 1);
   if (options.allowPlaybackFallback) {
-    await ensureInfoStoreReadyForSearch(missevanInfoStore);
-    const record = missevanInfoStore.byDramaId.get(String(Number(dramaId)));
+    let store;
+    try {
+      store = await waitForMissevanInfoStore(options.signal);
+    } catch (error) {
+      if (partialMetrics?.drama.subscription_num != null && didSearchCardMetricsTimeOut(options)) {
+        return { ...partialMetrics, metricLookupInterrupted: true };
+      }
+      throw error;
+    }
+    const record = store.byDramaId.get(String(Number(dramaId)));
     const librarySoundIds = normalizeStringIdArray(record?.soundIds, 3);
-    if (librarySoundIds.length) fallbackSoundIds = librarySoundIds;
+    if (options.soundMetricsOnly) {
+      const primarySoundId = Number(librarySoundIds[0]);
+      const preferredSoundId = Number.isSafeInteger(primarySoundId) && primarySoundId > 0
+        ? primarySoundId
+        : record?.paidSoundIds?.[0];
+      fallbackSoundIds = [...new Set([
+        ...fallbackSoundIds, preferredSoundId, record?.paidSoundIds?.[0], ...librarySoundIds, ...(record?.paidSoundIds ?? []),
+      ].map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 3);
+    } else if (librarySoundIds.length) {
+      fallbackSoundIds = librarySoundIds;
+    }
   }
-  options.signal?.throwIfAborted();
   for (const fallbackSoundId of fallbackSoundIds) {
     try {
+      options.signal?.throwIfAborted();
       const info = await fetchMissevanDramaInfo(dramaId, fallbackSoundId, options);
-      if (info) return info;
+      if (!info) continue;
+      if (!options.includeSubscriptionMetric) return info;
+      const preferred = !partialMetrics || (partialMetrics.drama.view_count == null && info.drama.view_count != null)
+        ? info : partialMetrics;
+      const subscriptionNum = preferred.drama.subscription_num
+        ?? partialMetrics?.drama.subscription_num
+        ?? info.drama.subscription_num;
+      partialMetrics = {
+        ...preferred,
+        drama: { ...preferred.drama, subscription_num: subscriptionNum },
+      };
+      if (partialMetrics.drama.view_count != null && partialMetrics.drama.subscription_num != null) {
+        return partialMetrics;
+      }
     } catch (error) {
-      if (options.signal?.aborted || isMissevanAccessDenied(error)) throw error;
+      const accessDenied = isMissevanAccessDenied(error);
+      if (options.signal?.aborted || accessDenied) {
+        if (partialMetrics?.drama.subscription_num != null &&
+            (didSearchCardMetricsTimeOut(options) || (accessDenied && !options.signal?.aborted))) {
+          return { ...partialMetrics, metricLookupInterrupted: true };
+        }
+        throw error;
+      }
       firstError ??= error;
     }
   }
 
+  if (partialMetrics?.drama.subscription_num != null && didSearchCardMetricsTimeOut(options)) {
+    return { ...partialMetrics, metricLookupInterrupted: true };
+  }
+  options.signal?.throwIfAborted();
+  if (partialMetrics) return partialMetrics;
   if (firstError) throw firstError;
   return null;
 }
@@ -9786,7 +9954,10 @@ async function fetchMissevanDramaInfo(dramaId, soundId, options) {
       : `https://www.missevan.com/dramaapi/getdrama?drama_id=${dramaId}`,
     2,
     250,
-    buildMissevanRequestOptions(options)
+    {
+      ...buildMissevanRequestOptions(options),
+      stopOnForbidden: options.stopOnForbidden,
+    }
   );
 
   if (data?.success && data.info?.drama) {
@@ -9794,11 +9965,15 @@ async function fetchMissevanDramaInfo(dramaId, soundId, options) {
     const viewCount = normalizeMissevanNonnegativeNumber(rawViewCount);
     if (dramaId && Number(id) !== Number(dramaId)) return null;
     if (dramaId && options.allowPlaybackFallback) {
-      if (viewCount == null) return null;
+      const subscriptionNum = normalizeMissevanNonnegativeNumber(data.info.drama.subscription_num);
+      if (viewCount == null && (!options.includeSubscriptionMetric || subscriptionNum == null)) return null;
       if (soundId) return {
         playbackOnly: true,
-        detailsUnavailable: !hasMissevanCompleteMainEpisodes(data.info, dramaId),
-        drama: { view_count: viewCount },
+        detailsUnavailable: options.soundMetricsOnly || !hasMissevanCompleteMainEpisodes(data.info, dramaId),
+        drama: {
+          view_count: viewCount,
+          subscription_num: subscriptionNum,
+        },
       };
     } else if (dramaId && (soundId || viewCount == null)) {
       if (soundId) {
@@ -9810,6 +9985,9 @@ async function fetchMissevanDramaInfo(dramaId, soundId, options) {
       }
     }
     let normalized = normalizeMissevanDramaInfo(data.info, { fromSound: Boolean(soundId) });
+    if (options.includeSubscriptionMetric) {
+      normalized.drama.subscription_num = normalizeMissevanNonnegativeNumber(data.info.drama.subscription_num);
+    }
     const resolvedSoundId = Number(
       soundId ?? normalized?.episodes?.episode?.[0]?.sound_id
     );
@@ -9841,7 +10019,8 @@ async function fetchMissevanDramaInfo(dramaId, soundId, options) {
           }
         }
       } catch (error) {
-        if (options.signal?.aborted) {
+        if (options.signal?.aborted &&
+            !(normalized.drama.subscription_num != null && didSearchCardMetricsTimeOut(options))) {
           throw error;
         }
         void logger.error("missevan_subscription_backfill_failed", error, {
@@ -9865,7 +10044,10 @@ async function fetchRewardSummary(dramaId, options = {}) {
     250,
     buildMissevanRequestOptions(options)
   );
-  const rankList = data?.info?.list || data?.info?.data || data?.list || [];
+  const rankList = data?.info?.list ?? data?.info?.data ?? data?.list;
+  if (data?.success === false || !Array.isArray(rankList)) {
+    throw new Error("Missevan reward ranking is unavailable");
+  }
   const rewardCoinTotal = rankList.reduce((sum, item) => {
     return sum + Number(item?.coin ?? 0);
   }, 0);
@@ -9888,11 +10070,11 @@ async function fetchRewardDetailMeta(dramaId, options = {}) {
     250,
     buildMissevanRequestOptions(options)
   );
-  const rewardNum = Number(data?.info?.reward_num ?? data?.info?.data?.reward_num);
+  const rewardNum = normalizeMissevanNonnegativeNumber(data?.info?.reward_num ?? data?.info?.data?.reward_num);
   const summary = {
     success: true,
     drama_id: Number(dramaId),
-    reward_num: Number.isFinite(rewardNum) ? rewardNum : null,
+    reward_num: rewardNum,
     accessDenied: false,
     error: "",
   };
@@ -11448,14 +11630,39 @@ function buildFallbackPlayCountWorkPlan(selectedEpisodes = []) {
   };
 }
 
-export function buildMissevanPlayCountWorkPlan({ selectedEpisodes = [], playCountDramas = [] } = {}) {
+async function loadMissevanHistoricalPlayCountRecords(signal) {
+  const store = await waitForMissevanInfoStore(signal);
+  return store.byDramaId;
+}
+
+export function buildMissevanPlayCountWorkPlan({
+  selectedEpisodes = [],
+  playCountDramas = [],
+  historicalRecords = new Map(),
+} = {}) {
   const normalizedSelectedEpisodes = normalizeTaskEpisodes(selectedEpisodes);
-  const normalizedPlayCountDramas = normalizePlayCountDramas(playCountDramas);
-  if (!normalizedPlayCountDramas.length) {
-    return buildFallbackPlayCountWorkPlan(normalizedSelectedEpisodes);
+  const historicalDramaIds = new Set(normalizedSelectedEpisodes
+    .filter((episode) => episode.historical_episodes && episode.drama_id)
+    .map((episode) => episode.drama_id));
+  const historicalPlan = buildFallbackPlayCountWorkPlan(normalizedSelectedEpisodes
+    .filter((episode) => historicalDramaIds.has(episode.drama_id)));
+  for (const drama of historicalPlan.dramas) {
+    const record = historicalRecords.get(drama.dramaId);
+    const catalogIds = new Set((record?.soundIds ?? [])
+      .map(Number).filter((id) => Number.isSafeInteger(id) && id > 0));
+    const selectedIds = new Set(drama.requestEpisodes.map((episode) => Number(episode.sound_id)));
+    if (catalogIds.size) drama.totalEpisodeCount = Math.max(catalogIds.size, drama.selectedEpisodeCount);
+    if (catalogIds.size && catalogIds.size === selectedIds.size && [...selectedIds].every((id) => catalogIds.has(id))) {
+      drama.calculationMode = "historical_drama_total";
+      drama.requestEpisodes = drama.requestEpisodes.slice(0, 1);
+      drama.requestEpisodeCount = 1;
+    }
   }
 
-  const selectedSoundIds = new Set(normalizedSelectedEpisodes.map((episode) => episode.sound_id));
+  const liveSelectedEpisodes = normalizedSelectedEpisodes.filter((episode) => !historicalDramaIds.has(episode.drama_id));
+  const normalizedPlayCountDramas = normalizePlayCountDramas(playCountDramas)
+    .filter((drama) => !historicalDramaIds.has(drama.drama_id));
+  const selectedSoundIds = new Set(liveSelectedEpisodes.map((episode) => episode.sound_id));
   const coveredSoundIds = new Set();
   const dramas = [];
 
@@ -11483,10 +11690,10 @@ export function buildMissevanPlayCountWorkPlan({ selectedEpisodes = [], playCoun
     });
   });
 
-  const uncoveredSelectedEpisodes = normalizedSelectedEpisodes
+  const uncoveredSelectedEpisodes = liveSelectedEpisodes
     .filter((episode) => !coveredSoundIds.has(episode.sound_id));
   const fallbackPlan = buildFallbackPlayCountWorkPlan(uncoveredSelectedEpisodes);
-  const allDramas = [...dramas, ...fallbackPlan.dramas];
+  const allDramas = [...dramas, ...fallbackPlan.dramas, ...historicalPlan.dramas];
 
   return {
     dramas: allDramas,
@@ -11559,6 +11766,7 @@ function createRequestAbortContext(req, res) {
   };
   req.once("aborted", abort);
   res.once("close", abort);
+  if (req.aborted || res.destroyed) abort();
   return {
     signal: controller.signal,
     cleanup() {
@@ -11644,6 +11852,7 @@ export async function fetchSearchCardMetrics(
       ...requestOptions,
       signal,
       allowPlaybackFallback: true,
+      includeSubscriptionMetric: true,
     });
     if (!info?.drama) {
       throw new Error("Missevan drama metrics are unavailable");
@@ -11652,35 +11861,43 @@ export async function fetchSearchCardMetrics(
       return {
         cached: false,
         detailsUnavailable: info.detailsUnavailable,
-        metrics: { view_count: info.drama.view_count, subscription_num: null, reward_num: null },
+        metrics: {
+          view_count: info.drama.view_count,
+          subscription_num: info.drama.subscription_num,
+          reward_num: null,
+        },
         cardPatch: {},
       };
     }
     let rewardNum = null;
-    try {
-      const reward = await fetchRewardDetailMeta(id, {
-        ...requestOptions,
-        signal,
-      });
-      rewardNum = normalizeOptionalFiniteNumber(reward?.reward_num);
-    } catch (error) {
-      const failureFields = buildRequestFailureLogFields({
-        error,
-        externalSignal: signal,
-      });
-      if (failureFields.failureKind === "cancelled" || isMissevanAccessDenied(error)) {
-        throw error;
+    if (!info.metricLookupInterrupted) {
+      try {
+        const reward = await fetchRewardDetailMeta(id, {
+          ...requestOptions,
+          signal,
+        });
+        rewardNum = normalizeOptionalFiniteNumber(reward?.reward_num);
+      } catch (error) {
+        const failureFields = buildRequestFailureLogFields({
+          error,
+          externalSignal: signal,
+        });
+        if (failureFields.failureKind === "cancelled" || isMissevanAccessDenied(error)) {
+          const canKeepSubscription = info.drama.view_count == null && info.drama.subscription_num != null &&
+            (didSearchCardMetricsTimeOut({ ...requestOptions, signal }) || !signal?.aborted);
+          if (!canKeepSubscription) throw error;
+        }
+        void logger.warn("missevan_search_reward_metric_failed", {
+          platform: "missevan",
+          dramaId: id,
+          ...failureFields,
+        });
       }
-      void logger.warn("missevan_search_reward_metric_failed", {
-        platform: "missevan",
-        dramaId: id,
-        ...failureFields,
-      });
     }
     return {
       cached: false,
       metrics: {
-        view_count: Number(info.drama.view_count ?? 0),
+        view_count: info.drama.view_count,
         subscription_num: normalizeOptionalFiniteNumber(info.drama.subscription_num),
         reward_num: rewardNum,
       },
@@ -12020,6 +12237,7 @@ app.post("/search-card-metrics", searchCardMetricsLimiter, async (req, res) => {
   const rawId = String(req.body?.id ?? "").trim();
   const id = platform === "missevan" ? Number(rawId) : rawId;
   const soundId = platform === "missevan" ? Number(req.body?.soundId ?? 0) || null : null;
+  const soundMetricsOnly = platform === "missevan" && req.body?.soundMetricsOnly === true;
   if (!platform || !isNumericId(rawId)) {
     return res.status(400).json({
       success: false,
@@ -12041,13 +12259,15 @@ app.post("/search-card-metrics", searchCardMetricsLimiter, async (req, res) => {
   activeSearchCardMetricRequests += 1;
   try {
     const result = await searchCardMetricRequests.run(
-      `${platform}:${rawId}`,
+      `${platform}:${rawId}${soundMetricsOnly ? ":sound" : ""}`,
       requestAbort.signal,
       async (sharedSignal) => {
         const timeout = createTimeoutSignal(SEARCH_CARD_METRICS_TIMEOUT_MS, sharedSignal);
         try {
           return await fetchSearchCardMetrics(platform, id, soundId, timeout.signal, {
             fallbackTimeoutMsByRoute: SEARCH_CARD_METRICS_FALLBACK_TIMEOUTS_MS,
+            metricsRequestSignal: sharedSignal,
+            soundMetricsOnly,
           });
         } catch (error) {
           if (timeout.timedOut) {
@@ -12573,6 +12793,7 @@ registerMissevanRoutes(app, {
   desktopApp: DESKTOP_APP,
   buildMissevanDramaCardFromInput,
   buildMissevanSearchFallbackCard,
+  createRequestAbortContext,
   dedupeMissevanDramaCardResults,
   ensureInfoStoreLoaded,
   ensureMissevanEnabled,
@@ -12586,6 +12807,7 @@ registerMissevanRoutes(app, {
   fireAndForget,
   isAccessDeniedError,
   isMissevanAccessDenied,
+  loadMissevanHistoricalEpisodeTitles,
   logger,
   missevanInfoStore,
   normalizeDramaCardUsageAction,

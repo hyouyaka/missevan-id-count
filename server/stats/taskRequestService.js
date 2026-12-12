@@ -15,6 +15,7 @@ export function normalizeTaskEpisodes(rawEpisodes = []) {
       drama_title: String(episode?.drama_title ?? "").trim(),
       episode_title: String(episode?.episode_title ?? "").trim(),
       duration: Number(episode?.duration ?? 0),
+      ...(episode?.historical_episodes === true ? { historical_episodes: true } : {}),
     }))
     .filter((episode) => episode.sound_id);
 }
@@ -85,6 +86,7 @@ export function createStatsTaskRequestService({
     taskType,
     episodes = [],
     dramaIds = [],
+    historicalRevenueDramaIds = [],
     playCountDramas = [],
     source = "",
     clientKey = "unknown",
@@ -109,6 +111,7 @@ export function createStatsTaskRequestService({
       queuePosition: 0,
       episodes,
       dramaIds,
+      ...(historicalRevenueDramaIds.length ? { historicalRevenueDramaIds } : {}),
       playCountDramas,
       result: null,
       error: "",
@@ -141,6 +144,9 @@ export function createStatsTaskRequestService({
     const normalizedTaskType = taskType || defaultTaskType || "";
     const episodes = normalizeEpisodes(req.body?.episodes);
     const dramaIds = normalizeDramaIds(req.body?.dramaIds, platform);
+    const historicalRevenueDramaIds = platform === "missevan" && normalizedTaskType === "revenue"
+      ? normalizeDramaIds(req.body?.historicalRevenueDramaIds, platform).filter((id) => dramaIds.includes(id))
+      : [];
     const playCountDramas = platform === "missevan" && normalizedTaskType === "play_count"
       ? normalizePlayCountDramas(req.body?.playCountDramas)
       : [];
@@ -182,6 +188,7 @@ export function createStatsTaskRequestService({
       taskType: normalizedTaskType,
       episodes,
       dramaIds,
+      historicalRevenueDramaIds,
       playCountDramas,
       source,
       clientKey: req.ip,

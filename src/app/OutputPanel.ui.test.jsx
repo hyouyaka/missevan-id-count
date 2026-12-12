@@ -72,6 +72,7 @@ test("episode details hide fetch metadata and cache explanations while old detai
     ]}
   />);
   fireEvent.click(screen.getByRole("button", { name: /分集明细 2 集/ }));
+  expect(screen.getByRole("columnheader", { name: "分集标题" })).toBeVisible();
   expect(screen.queryByText(/弹幕数据最多缓存/)).not.toBeInTheDocument();
   expect(screen.queryByText(/弹幕抓取于/)).not.toBeInTheDocument();
   const expectedTime = new Date("2026-10-03T04:00:00.000Z").toLocaleTimeString("zh-CN", {
@@ -81,6 +82,47 @@ test("episode details hide fetch metadata and cache explanations while old detai
   expect(screen.queryByText("2026-10-03T04:00:00.000Z")).not.toBeInTheDocument();
   expect(screen.queryByText(/使用缓存/)).not.toBeInTheDocument();
   expect(screen.getByText("旧记录")).toBeInTheDocument();
+});
+
+test("Missevan ID details show sound IDs when the episode title is unavailable", () => {
+  const episodes = [
+    ["7828517", "第一集"],
+    ["7828518", "未知分集"],
+    ["7828519", "分集标题暂不可用"],
+    ["7828520", undefined],
+  ];
+  render(<OutputPanel
+    platform="missevan"
+    showHistory={false}
+    idResults={[{ dramaId: "63688", title: "燎原", selectedEpisodeCount: episodes.length, historicalEpisodes: true }]}
+    playCountResults={[{ dramaId: "63688", title: "燎原", selectedEpisodeCount: 1, playCountTotal: 100, historicalEpisodes: true }]}
+    episodeDetails={episodes.map(([episodeId, title]) => ({
+      key: `missevan:63688:${episodeId}`, dramaId: "63688", episodeId, title, status: "success",
+    }))}
+  />);
+  expect(screen.getByText("因作品暂时下架，分集列表来自于历史记录")).toBeVisible();
+  expect(screen.getByText("因作品暂时下架，分集列表来自于历史记录，弹幕统计来自实时抓取")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /分集明细 4 集/ }));
+  expect(screen.getByRole("columnheader", { name: "分集标题暂不可用" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "第一集" })).toBeVisible();
+  expect(screen.queryByRole("cell", { name: "7828517" })).not.toBeInTheDocument();
+  for (const [episodeId] of episodes.slice(1)) {
+    expect(screen.getByRole("cell", { name: episodeId })).toBeVisible();
+  }
+});
+
+test("missing historical episode playback is marked unavailable", () => {
+  render(<OutputPanel
+    platform="missevan"
+    showHistory={false}
+    playCountFailed
+    playCountResults={[
+      { dramaId: "63688", title: "燎原", selectedEpisodeCount: 1, historicalEpisodes: true, playCountFailed: true },
+      { dramaId: "42", title: "正常剧集", selectedEpisodeCount: 1, playCountFailed: true },
+    ]}
+  />);
+  expect(screen.getAllByText("暂不可用")).toHaveLength(2);
+  expect(screen.getByText("部分分集统计失败")).toBeVisible();
 });
 
 test("Manbo slider exposes the fractional final stop and hides zero official counts", () => {

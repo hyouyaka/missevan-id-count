@@ -78,7 +78,7 @@ function createRequestServiceHarness(overrides = {}) {
 test("task request normalizers preserve platform ID and episode rules", () => {
   assert.deepEqual(
     normalizeTaskEpisodes([
-      { drama_id: 1, sound_id: 2, drama_title: " A ", episode_title: " B ", duration: "5" },
+      { drama_id: 1, sound_id: 2, drama_title: " A ", episode_title: " B ", duration: "5", historical_episodes: true },
       { drama_id: 3, sound_id: "  " },
     ]),
     [{
@@ -87,6 +87,7 @@ test("task request normalizers preserve platform ID and episode rules", () => {
       drama_title: "A",
       episode_title: "B",
       duration: 5,
+      historical_episodes: true,
     }]
   );
   assert.deepEqual(normalizeTaskDramaIds(["01", "1", "bad", 2], "missevan"), [1, 2]);

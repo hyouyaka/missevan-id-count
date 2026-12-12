@@ -149,7 +149,10 @@ test("refreshed ID tasks forward their source unchanged to platform operations",
 
 test("both platforms preserve episode fetch metadata and deduplicate users across episodes", async () => {
   for (const platform of ["missevan", "manbo"]) {
-    const episodes = [1, 2].map((id) => ({ sound_id: id, drama_id: "9", drama_title: "作品", episode_title: `第${id}集` }));
+    const episodes = [1, 2].map((id) => ({
+      sound_id: id, drama_id: "9", drama_title: "作品", episode_title: `第${id}集`,
+      ...(platform === "missevan" && id === 1 ? { historical_episodes: true } : {}),
+    }));
     const task = createIdTask(platform, episodes);
     const executor = createStatsTaskExecutor(createDependencies({
       [platform === "manbo" ? "manboClient" : "missevanClient"]: {
@@ -164,6 +167,7 @@ test("both platforms preserve episode fetch metadata and deduplicate users acros
     assert.equal(task.result.episodeDetails.length, 2);
     assert.ok(task.result.episodeDetails.every((detail) => detail.fetchedAt === "2026-10-03T04:00:00.000Z"));
     assert.deepEqual(task.result.episodeDetails.map((detail) => detail.cached), [true, false]);
+    assert.equal(task.result.idResults[0].historicalEpisodes, platform === "missevan" ? true : undefined);
   }
 });
 
@@ -526,6 +530,43 @@ test("Manbo official pay-count revenue does not create empty episode details", a
   assert.deepEqual(episodeDetails, []);
 });
 
+test("Missevan playback marks unvisited historical dramas unavailable after access is denied", async () => {
+  const episodes = [
+    { drama_id: "41", sound_id: "71", historical_episodes: true },
+    { drama_id: "50", sound_id: "80" },
+    { drama_id: "42", sound_id: "72", historical_episodes: true },
+  ];
+  const calls = [];
+  const executor = createStatsTaskExecutor(createDependencies({
+    buildMissevanPlayCountWorkPlan: () => ({
+      totalRequestCount: episodes.length,
+      dramas: episodes.map((episode) => ({
+        dramaId: episode.drama_id,
+        calculationMode: "selected_sum",
+        requestEpisodes: [episode],
+        playCountFailed: false,
+        playCountTotal: 0,
+      })),
+    }),
+    loadMissevanHistoricalPlayCountRecords: async () => new Map(),
+    missevanClient: {
+      async getSoundSummary(soundId) {
+        calls.push(soundId);
+        return soundId === 80 ? { playCountFailed: true, accessDenied: true } : { view_count: 0 };
+      },
+    },
+    resolveMissevanPlayCountDramaTotal: (drama, total) => ({ ...drama, playCountTotal: total }),
+    writeWatchCountUsageLog() {},
+  }));
+  const task = { ...createIdTask("missevan", episodes), taskType: "play_count" };
+  await executor(task, { report() {} });
+
+  assert.deepEqual(calls, [71, 80]);
+  assert.equal(task.accessDenied, true);
+  assert.deepEqual(task.result.playCountResults.map(({ dramaId, playCountFailed }) =>
+    [dramaId, playCountFailed]), [["41", false], ["50", true], ["42", true]]);
+});
+
 test("Missevan paid revenue exposes episode details without querying totals for non-capped episodes", async () => {
   const soundSummaryCalls = [];
   const executor = createStatsTaskExecutor(createDependencies({
@@ -612,6 +653,76 @@ test("Missevan revenue fails when full drama details are unavailable", async () 
   assert.equal(task.failedCount, 1);
   assert.equal(task.result.revenueResults[0].failed, true);
   assert.equal(rewardLookups, 0);
+});
+
+test("Missevan revenue reports the reward ranking when historical paid data is missing", async () => {
+  const executor = createStatsTaskExecutor(createDependencies({
+    aggregateRevenueFinancials,
+    computeMissevanRevenueMetrics,
+    normalizeMissevanPayType,
+    resolveMissevanRevenueType,
+    missevanClient: {
+      async getDramaInfo(_id, _soundId, options) {
+        assert.equal(options.allowHistoricalRevenue, true);
+        return { historical_revenue: true, reward_only_fallback: true, drama: { id: 9, name: "历史剧集" } };
+      },
+      async getRewardDetailMeta() { return null; },
+      async getRewardSummary() { return { success: true, rewardCoinTotal: 250 }; },
+    },
+  }));
+  const task = createRevenueTask([9]);
+  task.platform = "missevan";
+  await executor(task, { report() {} });
+
+  assert.equal(task.failedCount, 0);
+  const [result] = task.result.revenueResults;
+  assert.equal(result.rewardCoinTotal, 250);
+  assert.equal(result.estimatedRevenueYuan, 25);
+  assert.equal(result.payType, null);
+  assert.equal(result.includeInSummaryPrice, false);
+  assert.match(result.subtitle, /历史价格或付费分集缺失，仅计算打赏/);
+  assert.deepEqual(task.result.episodeDetails, []);
+});
+
+test("Missevan revenue applies historical pricing and paid IDs in both ordinary runs and history refresh", async () => {
+  const seen = [];
+  const executor = createStatsTaskExecutor(createDependencies({
+    aggregateRevenueFinancials,
+    computeMissevanRevenueMetrics,
+    normalizeMissevanPayType,
+    resolveMissevanRevenueType,
+    missevanClient: {
+      async getDramaInfo(id, _soundId, options) {
+        assert.equal(options.allowHistoricalRevenue, true);
+        assert.equal(options.useHistoricalRevenue, id === 9 ? true : undefined);
+        const payType = id === 9 ? 2 : id === 10 ? 1 : 0;
+        return {
+          historical_revenue: true,
+          drama: { id, name: "历史剧集", pay_type: payType, price: id === 9 ? 279 : 20, is_member: id === 11 },
+          episodes: { episode: [{ sound_id: 71, need_pay: 1 }, { sound_id: 72, need_pay: 1 }] },
+        };
+      },
+      async getDanmakuSummary(soundId) {
+        seen.push(soundId);
+        return { success: true, danmaku: 2, users: ["shared", String(soundId)] };
+      },
+      async getRewardDetailMeta() { return null; },
+      async getRewardSummary() { return { success: true, rewardCoinTotal: 250 }; },
+    },
+  }));
+  const task = createRevenueTask([9, 10, 11]);
+  task.platform = "missevan";
+  task.historicalRevenueDramaIds = [9];
+  await executor(task, { report() {} });
+
+  assert.deepEqual(seen, [71, 72, 71, 72]);
+  const [season, episode, vip] = task.result.revenueResults;
+  assert.equal(season.estimatedRevenueYuan, 108.7);
+  assert.equal(season.historicalEpisodes, true);
+  assert.match(season.subtitle, /历史价格/);
+  assert.deepEqual([episode.minRevenueYuan, episode.maxRevenueYuan], [33, 37]);
+  assert.equal(vip.estimatedRevenueYuan, 25);
+  assert.match(vip.subtitle, /历史记录为 VIP 剧，仅计算打赏/);
 });
 
 test("Manbo episode revenue lets official pay count win both bounds", async () => {

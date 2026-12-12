@@ -299,7 +299,7 @@ test.each(["missevan", "manbo"])("%s replay loads card metrics and keeps them wh
   expect(metricCalls()).toHaveLength(1);
 });
 
-test("replay keeps completed metrics when episode details arrive after cards", async () => {
+test("Missevan replay waits for catalog status before requesting card metrics", async () => {
   const details = createDeferred();
   const fetchMock = stubReplayRequests({ details: () => details.promise });
   render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
@@ -307,10 +307,11 @@ test("replay keeps completed metrics when episode details arrive after cards", a
   act(() => { testState.output.onReplayHistoryEntry(replayHistoryEntry("metrics-before-details", {
     version: 1, operation: "id", source: "custom", dramas: [{ dramaId: "42", episodeIds: ["picked"] }],
   })); });
-  await waitFor(() => expect(testState.results.results[0]).toMatchObject({ metrics_status: "ready", subscription_num: 123, reward_num: 45 }));
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/getdramas"))).toBe(true));
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/getdramacards"))).toBe(false);
   await act(async () => details.resolve(jsonResponse([freshDrama([{ sound_id: "picked", name: "选择" }, { sound_id: "other", name: "其他" }], 1)])));
   await waitFor(() => expect(testState.results.selectedEpisodes.map((episode) => episode.sound_id)).toEqual(["picked"]));
-  expect(testState.results.results[0]).toMatchObject({ title: "最新作品", metrics_status: "ready", view_count: 999, subscription_num: 123, reward_num: 45 });
+  await waitFor(() => expect(testState.results.results[0]).toMatchObject({ title: "最新作品", metrics_status: "ready", view_count: 999, subscription_num: 123, reward_num: 45 }));
   expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/search-card-metrics"))).toHaveLength(1);
 });
 
@@ -486,7 +487,7 @@ test("paid replay refreshes the work and submits newly paid episodes", async () 
   await screen.findByRole("button", { name: "启动 ID 统计" });
   await act(async () => { testState.output.onReplayHistoryEntry(entry); });
   await waitFor(() => expect(bodies).toHaveLength(1));
-  expect(detailBodies).toEqual([{ drama_ids: ["42"], force_refresh: true, sound_id_map: {} }]);
+  expect(detailBodies).toEqual([{ drama_ids: ["42"], force_refresh: true, sound_id_map: {}, allow_paid_id_fallback: true }]);
   expect(fetchMock.mock.calls.some(([url, options]) => String(url).includes("/getdramacards") && JSON.parse(options.body).suppressUsageLog === true)).toBe(true);
   expect(bodies[0].episodes.map((item) => item.sound_id)).toEqual(["old", "new", "member"]);
   expect(bodies[0].source).toBe("42payIDrefresh");
@@ -516,6 +517,72 @@ test.each(["shortcut", "history"])("paid ID %s keeps imported episodes and warns
   expect(fetchMock.mock.calls.some(([url, options]) => String(url).includes("/stat-tasks") && options?.method === "POST")).toBe(false);
 });
 
+test.each(["shortcut", "history"])("paid ID %s collects cached paid sounds without importing a catalog", async (entryPoint) => {
+  const fallback = freshDrama([{ sound_id: 81, need_pay: 1 }, { sound_id: 82, need_pay: 1 }]);
+  fallback.info.paid_id_fallback = true;
+  fallback.info.historical_episodes = true;
+  fallback.info.historical_card = {
+    id: "42", name: "最新作品", cover: "historical-cover", sound_id: 81, metrics_by_sound: true, details_unavailable: true,
+  };
+  const fetchMock = stubReplayRequests({
+    details: () => Promise.resolve(jsonResponse([fallback])),
+    metrics: () => Promise.resolve(jsonResponse({ success: true, metrics: { view_count: 700, subscription_num: 42, reward_num: null }, details_unavailable: true })),
+  });
+  render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
+  await screen.findByRole("button", { name: "启动 ID 统计" });
+  await act(async () => {
+    if (entryPoint === "shortcut") {
+      await testState.results.onStartDramaPaidIdStatistics("42", { platform: "missevan" });
+    } else {
+      await testState.output.onReplayHistoryEntry(replayHistoryEntry("cached-paid", {
+        version: 1, operation: "paid_id", dramaIds: ["42"],
+      }));
+    }
+  });
+  const detailCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/getdramas"));
+  expect(detailCalls).toHaveLength(1);
+  expect(JSON.parse(detailCalls[0][1].body).allow_paid_id_fallback).toBe(true);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/getdramacards"))).toBe(false);
+  const taskCalls = fetchMock.mock.calls.filter(([url, options]) => String(url).includes("/stat-tasks") && options?.method === "POST");
+  expect(taskCalls).toHaveLength(1);
+  expect(JSON.parse(taskCalls[0][1].body).episodes.map((episode) => episode.sound_id)).toEqual([81, 82]);
+  expect(JSON.parse(taskCalls[0][1].body).episodes.every((episode) => episode.historical_episodes)).toBe(true);
+  expect(testState.results.dramas).toEqual([]);
+  if (entryPoint === "history") {
+    await waitFor(() => expect(testState.results.results[0]).toMatchObject({
+      id: "42", title: "最新作品", cover: "historical-cover", view_count: 700, subscription_num: 42, details_unavailable: true,
+    }));
+    const [, metricsOptions] = fetchMock.mock.calls.find(([url]) => String(url).includes("/search-card-metrics"));
+    expect(JSON.parse(metricsOptions.body)).toMatchObject({ soundId: 81, soundMetricsOnly: true });
+  }
+});
+
+test("search card import accepts a historical catalog without treating it as current for paid ID", async () => {
+  const historical = freshDrama([{ sound_id: 81, need_pay: 1 }, { sound_id: 82, need_pay: 0 }]);
+  historical.info.historical_episodes = true;
+  const fallback = freshDrama([{ sound_id: 83, need_pay: 1 }]);
+  fallback.info.paid_id_fallback = true;
+  const fetchMock = stubReplayRequests({
+    details: ({ body }) => Promise.resolve(jsonResponse([
+      JSON.parse(body).allow_paid_id_fallback ? fallback : historical,
+    ])),
+  });
+  render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
+  await screen.findByRole("button", { name: "启动 ID 统计" });
+  await act(async () => { await testState.results.onAddDramas(["42"], { expandImported: true }); });
+  expect(testState.results.dramas[0]).toMatchObject({ historical_episodes: true, expanded: true });
+  await act(async () => { await testState.results.onStartDramaPaidIdStatistics("42", { platform: "missevan" }); });
+  const detailBodies = fetchMock.mock.calls.filter(([url]) => String(url).includes("/getdramas"))
+    .map(([, options]) => JSON.parse(options.body));
+  expect(detailBodies).toEqual([
+    expect.objectContaining({ allow_historical_episodes: true }),
+    expect.objectContaining({ allow_paid_id_fallback: true }),
+  ]);
+  const [, taskOptions] = fetchMock.mock.calls.find(([url, options]) => String(url).includes("/stat-tasks") && options?.method === "POST");
+  expect(JSON.parse(taskOptions.body).episodes.map((episode) => episode.sound_id)).toEqual([83]);
+  expect(testState.results.dramas[0].episodes.episode.map((episode) => episode.sound_id)).toEqual([81, 82]);
+});
+
 test("late replay cards patch after statistics completes without losing refreshed selection", async () => {
   const cards = createDeferred();
   const entry = replayHistoryEntry("late-cards", { version: 1, operation: "id", source: "custom", dramas: [{ dramaId: "42", episodeIds: ["picked"] }] });
@@ -541,7 +608,7 @@ test("late replay cards patch after statistics completes without losing refreshe
   expect(screen.getByTestId("selected-ids")).toHaveTextContent("picked");
 });
 
-test("replay cards may arrive before fresh details and still preserve the selected episode", async () => {
+test("Manbo replay cards may arrive before fresh details and still preserve the selected episode", async () => {
   const details = createDeferred();
   const entry = replayHistoryEntry("cards-first", { version: 1, operation: "id", source: "custom", dramas: [{ dramaId: "42", episodeIds: ["picked"] }] });
   vi.stubGlobal("fetch", vi.fn((url, options = {}) => {
@@ -556,7 +623,7 @@ test("replay cards may arrive before fresh details and still preserve the select
   }));
   render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
   await screen.findByRole("button", { name: "启动 ID 统计" });
-  act(() => { testState.output.onReplayHistoryEntry(entry); });
+  act(() => { testState.output.onReplayHistoryEntry({ ...entry, platform: "manbo" }); });
   await waitFor(() => expect(screen.getByTestId("result-ids")).toHaveTextContent("42"));
   await act(async () => { details.resolve(jsonResponse([freshDrama([{ sound_id: "picked", name: "选择" }, { sound_id: "other", name: "其他" }])])); });
   await waitFor(() => expect(screen.getByTestId("selected-ids")).toHaveTextContent("picked"));
@@ -643,6 +710,12 @@ test.each([
   await act(async () => { testState.output.onReplayHistoryEntry(replayHistoryEntry(`source-${_name}`, replay)); });
   await waitFor(() => expect(bodies).toHaveLength(1));
   expect(bodies[0].source).toBe(expectedSource);
+  if (_name === "revenue") {
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("/getdramacards"))).toBe(true);
+    expect(testState.results.results[0]).toMatchObject({ id: "42", title: "最新作品" });
+    expect(testState.results.selectedEpisodes.map((episode) => episode.sound_id)).toEqual(["picked", "new-paid"]);
+    expect(bodies[0]).not.toHaveProperty("historicalRevenueDramaIds");
+  }
   await waitFor(() => expect(testState.output.historyEntries).toHaveLength(1));
   const stored = JSON.parse(globalThis.localStorage.getItem("missevan-counter.history.v1"));
   expect(stored.missevan[0].replay.source ?? "").toBe(expectedSource.slice(0, -7));
@@ -653,6 +726,40 @@ test.each([
     await waitFor(() => expect(testState.output.historyEntries).toHaveLength(2));
     expect(testState.output.historyEntries.every((entry) => entry.replay.source === "custom")).toBe(true);
   }
+});
+
+test("Missevan revenue history shows the historical card and reuses Upstash after the catalog returns 403", async () => {
+  const historical = freshDrama([{ sound_id: 81, name: "付费集", need_pay: 1 }], null);
+  historical.info.historical_episodes = true;
+  historical.info.historical_revenue = true;
+  historical.info.historical_card = {
+    id: "42", name: "历史作品", sound_id: 81, metrics_by_sound: true, details_unavailable: true,
+  };
+  const completed = { taskId: "review-task", taskType: "revenue", status: "completed", result: {
+    revenueResults: [{ dramaId: "42", title: "历史作品", historicalEpisodes: true, estimatedRevenueYuan: 25 }],
+  } };
+  const fetchMock = stubReplayRequests({
+    details: () => Promise.resolve(jsonResponse([historical])),
+    task: () => Promise.resolve(jsonResponse(completed)),
+    snapshot: () => Promise.resolve(jsonResponse(completed)),
+  });
+  render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
+  await screen.findByRole("button", { name: "启动 ID 统计" });
+  await act(async () => {
+    await testState.output.onReplayHistoryEntry(replayHistoryEntry("historical-revenue", {
+      version: 1, operation: "revenue", dramaIds: ["42"],
+    }));
+  });
+  const [, detailsOptions] = fetchMock.mock.calls.find(([url]) => String(url).includes("/getdramas"));
+  expect(JSON.parse(detailsOptions.body)).toMatchObject({
+    allow_historical_revenue: true,
+    skip_historical_episode_titles: true,
+  });
+  const [, taskOptions] = fetchMock.mock.calls.find(([url, options]) => String(url).includes("/stat-tasks") && options?.method === "POST");
+  expect(JSON.parse(taskOptions.body)).toMatchObject({ historicalRevenueDramaIds: ["42"], dramaIds: ["42"] });
+  expect(testState.results.results[0]).toMatchObject({ title: "历史作品", metrics_by_sound: true });
+  expect(testState.results.dramas).toEqual([]);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/getdramacards"))).toBe(false);
 });
 
 test("ToolView releases history action busy state after an ordinary run finishes", async () => {
@@ -699,11 +806,13 @@ test("cancelling replay preparation prevents a delayed refreshed work from start
   expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/stat-tasks"))).toHaveLength(0);
 });
 
-test("custom replay preserves its exact range and does not create a task when an episode is missing", async () => {
+test("custom replay preserves its exact range when an episode is missing from a historical catalog", async () => {
   const entry = replayHistoryEntry("custom", { version: 1, operation: "id", source: "custom", dramas: [{ dramaId: "42", episodeIds: ["kept", "gone"] }] });
+  const historical = freshDrama([{ sound_id: "kept", name: "保留" }]);
+  historical.info.historical_episodes = true;
   const fetchMock = vi.fn((url) => {
     const path = String(url);
-    if (path.includes("/getdramas")) return Promise.resolve(jsonResponse([freshDrama([{ sound_id: "kept", name: "保留" }])]));
+    if (path.includes("/getdramas")) return Promise.resolve(jsonResponse([historical]));
     if (path.includes("/search-card-metrics")) return Promise.resolve(jsonResponse({ success: true, metrics: { view_count: 999, subscription_num: 123, reward_num: 45 } }));
     if (path.includes("/app-config")) return Promise.resolve(jsonResponse({ frontendVersion: "1.0.0", backendVersion: "1.0.0" }));
     if (path.includes("/stat-tasks")) throw new Error("must not shrink custom replay");
@@ -716,6 +825,33 @@ test("custom replay preserves its exact range and does not create a task when an
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/getdramas"))).toBe(true));
   await act(async () => { await Promise.resolve(); });
   expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/stat-tasks"))).toHaveLength(0);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/getdramacards"))).toBe(false);
+});
+
+test.each(["id", "play_count"])("%s replay validates the original selection against Upstash episodes", async (operation) => {
+  const historical = freshDrama([{ sound_id: 81, name: "第一集" }, { sound_id: 82, name: "第二集" }], null);
+  historical.info.historical_episodes = true;
+  const fetchMock = stubReplayRequests({ details: () => Promise.resolve(jsonResponse([historical])) });
+  render(<ToolView initialAppConfig={{ frontendVersion: "1.0.0", backendVersion: "1.0.0" }} />);
+  await screen.findByRole("button", { name: "启动 ID 统计" });
+  await act(async () => {
+    await testState.output.onReplayHistoryEntry(replayHistoryEntry(operation, {
+      version: 1, operation, dramas: [{ dramaId: "42", episodeIds: ["82"] }],
+    }));
+  });
+  const [, detailsOptions] = fetchMock.mock.calls.find(([url]) => String(url).includes("/getdramas"));
+  expect(JSON.parse(detailsOptions.body)).toMatchObject({ allow_historical_episodes: true });
+  const [, taskOptions] = fetchMock.mock.calls.find(([url, options]) => String(url).includes("/stat-tasks") && options?.method === "POST");
+  expect(JSON.parse(taskOptions.body).episodes).toEqual([{
+    drama_id: "42", sound_id: "82", drama_title: "最新作品", episode_title: "第二集", duration: 0, historical_episodes: true,
+  }]);
+  expect(testState.results.dramas[0].historical_episodes).toBe(true);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/getdramacards"))).toBe(false);
+  await waitFor(() => expect(testState.results.results[0]).toMatchObject({
+    id: "42", title: "最新作品", view_count: 999, subscription_num: 123,
+  }));
+  const [, metricsOptions] = fetchMock.mock.calls.find(([url]) => String(url).includes("/search-card-metrics"));
+  expect(JSON.parse(metricsOptions.body)).toMatchObject({ soundId: 81, soundMetricsOnly: true });
 });
 
 test("custom replay submits only its saved episode when refreshed work gains episodes", async () => {

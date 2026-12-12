@@ -1714,7 +1714,7 @@ test("search cards refresh active-platform metrics without blocking actions", ()
   assert.match(searchCardMetricDisplaySource, /isValidSearchCardMetricNumber\(value\)/);
   assert.match(searchCardMetricDisplaySource, /field === "pay_count" \|\| field === "member_listen_count"/);
   assert.match(searchCardMetricDisplaySource, /Number\(value\) === 0/);
-  assert.match(searchCardMetricDisplaySource, /value: valid \? formatPlainNumber\(value\) : "获取失败"/);
+  assert.match(searchCardMetricDisplaySource, /value: valid \? formatPlainNumber\(value\) : getUnavailableSearchCardMetricText\(field\)/);
   assert.match(searchCardMetricsSource, /export function clearSearchCardDynamicMetrics\(\)/);
   assert.match(searchCardMetricsSource, /view_count[\s\S]*subscription_num[\s\S]*reward_num[\s\S]*diamond_value[\s\S]*pay_count[\s\S]*member_listen_count/);
   assert.match(searchCardMetricsSource, /playCountWan: ""/);
@@ -2183,8 +2183,8 @@ test("addDramas imports missing dramas with one batch request for the active pla
   assert.notEqual(addEnd, -1, "addDramas should end before loadMoreSearchResults");
   const addSource = toolViewSource.slice(addStart, addEnd);
 
-  assert.match(addSource, /const missingIds = ids[\s\S]*filter\(\(id\) => !existingDramaMap\.has\(String\(id\)\)\)/);
-  assert.match(addSource, /const batchResult = await fetchDramasByIds\(platform, missingIds\)/);
+  assert.match(addSource, /const missingIds = ids[\s\S]*filter\(\(id\) => !existingDramaMap\.has\(id\)/);
+  assert.match(addSource, /const batchResult = await fetchDramasByIds\(platform, missingIds, undefined, \{/);
   assert.doesNotMatch(addSource, /for \(let index = 0; index < ids\.length; index \+= 1\)[\s\S]*await fetchDramaById\(platform, id\)/);
   assert.match(toolViewSource, /async function fetchDramasByIds\(platform, dramaIds, signal, options = \{\}\)/);
   assert.match(toolViewSource, /postJson\(getDramasEndpoint\(platform\), payload, signal, "Failed to load dramas"\)/);
@@ -3781,7 +3781,7 @@ test("paid ID-equivalent tasks and revenue actions pass ID-scoped stats sources"
   assert.match(appUtilsSource, /return isCompletePaidSelection \? `\$\{dramaId\}payID` : fallbackSource/);
   assert.match(
     toolViewSource,
-    /startStatsTask\(\s*platform,\s*"revenue",\s*\{ dramaIds, source: options\?\.source \}/
+    /startStatsTask\(\s*platform,\s*"revenue",\s*\{\s*dramaIds,\s*source: options\?\.source,/
   );
 });
 
@@ -5044,7 +5044,7 @@ test("statistics history replay keeps responsive actions and refreshes works bef
   assert.match(homeViewSource, /<StatsHistoryList[\s\S]*constrainHeight/);
   assert.match(statsHistoryListSource, /max-h-\[30vh\] overflow-y-auto overscroll-contain/);
   assert.match(indexCssSource, /\.home-editorial-history\s*\{[\s\S]*margin-bottom: clamp\(-3rem, -3\.333vw, -1\.5rem\)/);
-  assert.match(toolViewSource, /fetchDramasByIds\(platform, dramaIds, preparationAbortController\.signal, \{ forceRefresh: true \}\)/);
+  assert.match(toolViewSource, /const detailsOptions = \{ forceRefresh: true, allowPaidIdFallback, allowHistoricalEpisodes, allowHistoricalRevenue \};[\s\S]*fetchDramasByIds\(platform, dramaIds, preparationAbortController\.signal, detailsOptions\)/);
   assert.match(toolViewSource, /if \(options\.forceRefresh === true\) \{[\s\S]*payload\.force_refresh = true;/);
   assert.match(missevanRoutesSource, /const forceRefresh = req\.body\?\.force_refresh === true;[\s\S]*fetchDramaInfo\(id, soundId > 0 \? soundId : null, \{[\s\S]*forceRefresh,/);
   assert.match(manboRoutesSource, /const forceRefresh = req\.body\?\.force_refresh === true;[\s\S]*dramaService\.getManboDrama\(id, \{ forceRefresh \}\)/);

@@ -126,6 +126,7 @@ export function createSearchCardMetricsController(initialOptions = {}) {
           platform,
           id: item.id,
           ...(platform === "missevan" && item.sound_id ? { soundId: item.sound_id } : {}),
+          ...(platform === "missevan" && item.metrics_by_sound ? { soundMetricsOnly: true } : {}),
         }),
         signal,
       }

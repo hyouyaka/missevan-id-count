@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { getChangelogSeenToken } from "../src/app/changelog.js";
 
 const appVersion = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8")
@@ -19,6 +20,22 @@ test("web app loads the tool shell", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
+test("the revised changelog opens once after the original version was seen", async ({ page }) => {
+  await page.addInitScript((version) => {
+    const key = "missevan-changelog-seen-version";
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, version);
+  }, appVersion);
+
+  await page.goto("/tool");
+  const dialog = page.getByRole("alertdialog", { name: "更新日志 v1.9.1" });
+  await expect(dialog.getByText("针对最近因技术原因情况特殊的剧集，相应数据的情况如下：")).toBeVisible();
+  await expect(dialog.getByText("历史记录：分集列表，分集标题，付费分集列表，付费类型，价格")).toBeVisible();
+  await dialog.getByRole("button", { name: "知道了" }).click();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "一周内更新" })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+});
+
 test("P1 search deep link, compact action hierarchy, and drawer work responsively", async ({ browser }) => {
   const context = await browser.newContext({
     baseURL: "http://127.0.0.1:3000",
@@ -29,9 +46,9 @@ test("P1 search deep link, compact action hierarchy, and drawer work responsivel
   const page = await context.newPage();
   let unifiedSearchRequests = 0;
 
-  await page.addInitScript((version) => {
-    window.localStorage.setItem("missevan-changelog-seen-version", version);
-  }, appVersion);
+  await page.addInitScript((token) => {
+    window.localStorage.setItem("missevan-changelog-seen-version", token);
+  }, getChangelogSeenToken(appVersion));
   await page.route("**/unified-search?**", (route) => {
     unifiedSearchRequests += 1;
     return route.fulfill({
@@ -187,9 +204,9 @@ test("growth ranks show both periods on desktop and one switchable period on mob
     viewport: { width: 1440, height: 900 },
   });
   const page = await context.newPage();
-  await page.addInitScript((version) => {
-    window.localStorage.setItem("missevan-changelog-seen-version", version);
-  }, appVersion);
+  await page.addInitScript((token) => {
+    window.localStorage.setItem("missevan-changelog-seen-version", token);
+  }, getChangelogSeenToken(appVersion));
 
   const growthRanks = [
     {

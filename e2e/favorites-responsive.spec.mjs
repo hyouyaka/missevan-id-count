@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { getChangelogSeenToken } from "../src/app/changelog.js";
 
 const appVersion = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8")
@@ -96,9 +97,9 @@ async function seedFavorites(page) {
 }
 
 test("favorites history switches between a scroll-free mobile timeline and desktop table", async ({ page }) => {
-  await page.addInitScript((version) => {
-    window.localStorage.setItem("missevan-changelog-seen-version", version);
-  }, appVersion);
+  await page.addInitScript((token) => {
+    window.localStorage.setItem("missevan-changelog-seen-version", token);
+  }, getChangelogSeenToken(appVersion));
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto("/tool?view=favorites");
   await expect(page.locator("#app")).toBeVisible();
@@ -310,9 +311,9 @@ test("favorite background task details wrap within a 377px viewport", async ({ p
     currentAction: longAction,
   };
 
-  await page.addInitScript((version) => {
-    window.localStorage.setItem("missevan-changelog-seen-version", version);
-  }, appVersion);
+  await page.addInitScript((token) => {
+    window.localStorage.setItem("missevan-changelog-seen-version", token);
+  }, getChangelogSeenToken(appVersion));
   await page.route("**/getdramas**", async (route) => {
     await route.fulfill({
       status: 200,

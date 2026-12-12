@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { ArrowRightIcon, XIcon } from "lucide-react";
 
 import { buildVersionedUrl, getBackendVersionFromResponse, readJsonResponse } from "@/app/app-utils";
-import { getSearchCardMetricDefinitions, isValidSearchCardMetricNumber } from "@/app/searchCardMetricDisplay";
+import { getSearchCardMetricDefinitions, getUnavailableSearchCardMetricText, isValidSearchCardMetricNumber } from "@/app/searchCardMetricDisplay";
 import { getDramaMetricsGridColumns } from "@/app/dramaMetricsLayout";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -61,7 +61,7 @@ function PreviewContent({
       if (!response.ok || !data?.success) {
         throw new Error(data?.message || "指标获取失败，请稍后重新打开。");
       }
-      setSnapshot({ metrics: data.metrics || {}, cardPatch: data.card_patch || {}, detailsUnavailable: data.details_unavailable === true, updatedAt: new Date(), loading: false, error: "" });
+      setSnapshot({ metrics: data.metrics || {}, cardPatch: data.card_patch || {}, updatedAt: new Date(), loading: false, error: "" });
     } catch (error) {
       if (controller.signal.aborted) return;
       setSnapshot((current) => ({ ...current, loading: false, error: error.message || "指标获取失败，请稍后重新打开。" }));
@@ -87,13 +87,14 @@ function PreviewContent({
   const metrics = orderedDefinitions.flatMap(({ field, label }) => {
     const value = snapshot.metrics?.[field];
     if (platform === "manbo" && isAudienceMetric(field) && isValidSearchCardMetricNumber(value) && Number(value) === 0) return [];
+    const unavailable = getUnavailableSearchCardMetricText(field);
     return [{
       field, label,
       value: snapshot.metrics === null
-        ? snapshot.loading ? "正在获取" : "获取失败"
+        ? snapshot.loading ? "正在获取" : unavailable
         : isValidSearchCardMetricNumber(value)
           ? Math.trunc(Number(value)).toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 0 })
-          : "获取失败",
+          : unavailable,
     }];
   });
   const metricText = metrics.map((metric) => `${metric.label}:${metric.value}`).join("|");
@@ -147,7 +148,6 @@ function PreviewContent({
     : snapshot.loading ? "正在获取数据" : "数据获取失败";
   const resolvedPayment = snapshot.cardPatch.payment_label || paymentLabel;
   const resolvedContentType = snapshot.cardPatch.content_type_label || contentTypeLabel;
-  const detailsUnavailable = snapshot.detailsUnavailable ?? item.details_unavailable;
 
   return (
     <div className="drama-metrics-preview flex min-w-0 flex-col gap-5">
@@ -169,11 +169,10 @@ function PreviewContent({
         ))}
       </dl>
       {snapshot.error ? <p role="status" className="text-xs leading-5 text-destructive">{snapshot.error}</p> : null}
-      {detailsUnavailable ? <p className="text-xs text-muted-foreground">分集暂不可用</p> : null}
       <div data-preview-footer className="flex min-w-0 items-center justify-between gap-2 border-t border-border pt-3">
         <span aria-live="polite" className="shrink-0 whitespace-nowrap text-[0.6875rem] tabular-nums text-muted-foreground">{updatedText}</span>
         <div className="ml-auto flex shrink-0 items-center gap-3">
-          <Button type="button" size="sm" data-touch="compact" className="relative w-fit text-xs after:absolute after:inset-x-0 after:-inset-y-1.5" disabled={entering || detailsUnavailable} onClick={enterStatistics}>
+          <Button type="button" size="sm" data-touch="compact" className="relative w-fit text-xs after:absolute after:inset-x-0 after:-inset-y-1.5" disabled={entering} onClick={enterStatistics}>
             <ArrowRightIcon data-icon="inline-start" />{entering ? "正在进入" : "进入统计"}
           </Button>
         </div>

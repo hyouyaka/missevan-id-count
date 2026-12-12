@@ -95,7 +95,7 @@ test("ready Missevan cards retain partial failures and expose retry", () => {
     subscription_num: "456",
     reward_num: null,
   });
-  assert.deepEqual(metrics.map((metric) => metric.value), ["123", "456", "获取失败"]);
+  assert.deepEqual(metrics.map((metric) => metric.value), ["123", "456", "暂不可用"]);
   assert.deepEqual(metrics.map((metric) => metric.failed), [false, false, true]);
   assert.equal(hasSearchCardMetricFailure("missevan", {
     metrics_status: "ready",

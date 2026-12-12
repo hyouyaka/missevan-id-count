@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { getChangelogSeenToken } from "../src/app/changelog.js";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const titles = { missevan: "桌面猫耳测试剧", manbo: "桌面漫播测试剧" };
@@ -233,7 +234,7 @@ test("desktop restores valid keyword links into the requested drama platform", a
 });
 
 test("web drama searches do not report an unmatched CV category as a platform failure", async ({ page }) => {
-  await page.addInitScript((currentVersion) => localStorage.setItem("missevan-changelog-seen-version", currentVersion), version);
+  await page.addInitScript((token) => localStorage.setItem("missevan-changelog-seen-version", token), getChangelogSeenToken(version));
   await page.route("**/app-config?**", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({
     desktopApp: false, missevanEnabled: true, frontendVersion: version, backendVersion: version,
   }) }));

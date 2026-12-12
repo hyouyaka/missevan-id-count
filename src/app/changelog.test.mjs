@@ -46,6 +46,16 @@ test("getShouldAutoOpenChangelog stays closed after current version is marked se
   assert.equal(getShouldAutoOpenChangelog("1.5.5", storage), false);
 });
 
+test("revised 1.9.1 changelog reopens once for users who saw the original", () => {
+  const storage = createStorageMock([[CHANGELOG_SEEN_VERSION_STORAGE_KEY, "1.9.1"]]);
+
+  assert.equal(getShouldAutoOpenChangelog("1.9.1", storage), true);
+  markChangelogVersionSeen("1.9.1", storage);
+  assert.equal(storage.getItem(CHANGELOG_SEEN_VERSION_STORAGE_KEY), "1.9.1:2");
+  assert.equal(getShouldAutoOpenChangelog("1.9.1", storage), false);
+  assert.equal(getShouldAutoOpenChangelog("1.9.2", storage), true);
+});
+
 test("getShouldAutoOpenChangelog tolerates unavailable storage", () => {
   const blockedStorage = {
     getItem() {
@@ -67,11 +77,19 @@ test("package and lockfile versions match the latest release", () => {
   assert.equal(lockfile.packages[""].version, packageJson.version);
 });
 
-test("latest changelog contains the 1.9.1 playback update", () => {
+test("latest changelog contains the 1.9.1 update for temporarily unavailable dramas", () => {
   assert.deepEqual(CHANGELOG_ENTRIES[0], {
     version: "1.9.1",
+    revision: 2,
     changes: [
-      "针对最近因技术原因下架的剧集，会暂缓归档并尝试获取最新播放量。（付费ID及其他数据在恢复上架前暂不可用）",
+      {
+        text: "针对最近因技术原因情况特殊的剧集，相应数据的情况如下：",
+        details: [
+          "实时获取：总播放量，追剧人数，单集弹幕详情，打赏榜总和",
+          "历史记录：分集列表，分集标题，付费分集列表，付费类型，价格",
+          "暂不可用：分集播放量，打赏人数",
+        ],
+      },
     ],
   });
 });

@@ -21,6 +21,7 @@ import {
   formatPlayCountWanFixed,
   getHistoryMetricIconKey,
   getRevenueDisplayLabel,
+  HISTORICAL_EPISODES_NOTICE,
   formatRevenueDisplayValue,
   resolveRevenueSummaryForDisplay,
 } from "@/app/app-utils";
@@ -229,6 +230,7 @@ function formatEpisodeTotalCount(item, platform) {
 function EpisodeDetailList({ episodes = [], platform }) {
   const [expanded, setExpanded] = useState(false);
   const regionId = useId();
+  const hasSoundIdFallback = episodes?.some((episode) => episode.usesSoundId);
 
   if (!episodes?.length) {
     return null;
@@ -274,7 +276,7 @@ function EpisodeDetailList({ episodes = [], platform }) {
             <thead className="sticky top-0 z-10 bg-muted text-muted-foreground">
               <tr>
                 <th scope="col" className="px-2 py-1.5 text-left font-medium">
-                  分集标题
+                  {hasSoundIdFallback ? "分集标题暂不可用" : "分集标题"}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-right font-medium">
                   去重ID
@@ -312,7 +314,15 @@ function EpisodeDetailList({ episodes = [], platform }) {
   );
 }
 
-function getEpisodeDetailsForDrama(dramaId, details = []) {
+function HistoricalEpisodesNotice({ includesDanmaku = false }) {
+  return (
+    <p className="text-xs text-muted-foreground">
+      {HISTORICAL_EPISODES_NOTICE}{includesDanmaku ? "，弹幕统计来自实时抓取" : ""}
+    </p>
+  );
+}
+
+function getEpisodeDetailsForDrama(dramaId, details = [], { useSoundId = false } = {}) {
   const normalizedDramaId = String(dramaId ?? "").trim();
   if (!normalizedDramaId || !Array.isArray(details) || details.length === 0) {
     return [];
@@ -333,10 +343,14 @@ function getEpisodeDetailsForDrama(dramaId, details = []) {
     }
     const episodeTitle = isLegacyKey
       ? normalizedKey.slice(prefix.length).trim()
-      : String(item?.title ?? normalizedKey.slice(prefix.length)).trim();
+      : String(item?.title ?? (itemDramaId ? "" : normalizedKey.slice(prefix.length))).trim();
+    const soundId = useSoundId ? String(item?.episodeId ?? "").trim() : "";
+    const titleUnavailable = ["", "未知标题", "未知分集", "分集标题暂不可用"].includes(episodeTitle);
+    const usesSoundId = titleUnavailable && Boolean(soundId);
     return [{
       key: normalizedKey,
-      title: episodeTitle || "未知分集",
+      title: (usesSoundId ? soundId : episodeTitle) || "未知分集",
+      usesSoundId,
       status: isLegacyKey ? "success" : item?.status,
       totalDanmaku: isLegacyKey ? null : item?.totalDanmaku,
       fetchedDanmaku: isLegacyKey ? null : item?.fetchedDanmaku,
@@ -482,7 +496,8 @@ export function OutputPanel({
                 metrics={[
                   {
                     label: "总播放量",
-                    value: formatPlayCountDisplay(playCountTotal, playCountFailed),
+                    value: formatPlayCountDisplay(playCountTotal, playCountFailed,
+                      playCountResults.some((drama) => drama.historicalEpisodes && drama.playCountFailed)),
                   },
                 ]}
               />
@@ -495,9 +510,10 @@ export function OutputPanel({
                 metrics={[
                   {
                     label: "总播放量",
-                    value: formatPlayCountDisplay(drama.playCountTotal, drama.playCountFailed),
+                    value: formatPlayCountDisplay(drama.playCountTotal, drama.playCountFailed, drama.historicalEpisodes),
                   },
                 ]}
+                footer={drama.historicalEpisodes ? <HistoricalEpisodesNotice /> : null}
               />
             ))}
           </div>
@@ -524,10 +540,13 @@ export function OutputPanel({
                   { label: "去重 ID 数", value: formatPlainNumber(drama.users) },
                 ]}
                 footer={
-                  <EpisodeDetailList
-                    episodes={getEpisodeDetailsForDrama(drama.dramaId, episodeDetails)}
-                    platform={platform}
-                  />
+                  <>
+                    {drama.historicalEpisodes ? <HistoricalEpisodesNotice includesDanmaku /> : null}
+                    <EpisodeDetailList
+                      episodes={getEpisodeDetailsForDrama(drama.dramaId, episodeDetails, { useSoundId: platform === "missevan" })}
+                      platform={platform}
+                    />
+                  </>
                 }
               />
             ))}
@@ -580,7 +599,9 @@ export function OutputPanel({
             ) : null}
 
             {revenueResults.map((drama) => {
-              const dramaEpisodeDetails = getEpisodeDetailsForDrama(drama.dramaId, episodeDetails);
+              const dramaEpisodeDetails = getEpisodeDetailsForDrama(drama.dramaId, episodeDetails, {
+                useSoundId: platform === "missevan" && drama.historicalEpisodes === true,
+              });
 
               return (
                 <ResultCard
@@ -610,7 +631,12 @@ export function OutputPanel({
                           ),
                     },
                   ]}
-                  footer={<EpisodeDetailList episodes={dramaEpisodeDetails} platform={platform} />}
+                  footer={
+                    <>
+                      {drama.historicalEpisodes ? <HistoricalEpisodesNotice includesDanmaku /> : null}
+                      <EpisodeDetailList episodes={dramaEpisodeDetails} platform={platform} />
+                    </>
+                  }
                 />
               );
             })}

@@ -12,6 +12,7 @@ import {
 } from "../../shared/revenueSummaryUtils.js";
 
 export { normalizeVersion };
+export const HISTORICAL_EPISODES_NOTICE = "因作品暂时下架，分集列表来自于历史记录";
 
 export function getInlineTaggedTitleDisplayText(title, options = {}) {
   const normalized = String(title ?? "").replace(/\s+/g, " ").trim();
@@ -1081,6 +1082,7 @@ export function collectSelectedEpisodesFromDramas(dramas = []) {
           drama_title: dramaTitle,
           episode_title: episode.name,
           duration: Number(episode.duration ?? 0),
+          ...(drama.historical_episodes ? { historical_episodes: true } : {}),
         });
       }
     });
@@ -1481,9 +1483,9 @@ export function formatSignedRankCardMetricValue(value) {
   return `${sign}${formatRankCardMetricValue(Math.abs(numericValue))}`;
 }
 
-export function formatPlayCountDisplay(value, failed) {
+export function formatPlayCountDisplay(value, failed, historicalEpisodes = false) {
   if (failed) {
-    return "部分分集统计失败";
+    return historicalEpisodes ? "暂不可用" : "部分分集统计失败";
   }
   return formatPlayCount(value);
 }
@@ -1771,7 +1773,8 @@ function buildPlayCountHistoryEntry(platform, stats, createdAt) {
           {
             key: "playCount",
             label: "总播放量",
-            value: formatPlayCountDisplay(stats.playCountTotal, stats.playCountFailed),
+            value: formatPlayCountDisplay(stats.playCountTotal, stats.playCountFailed,
+              stats.playCountResults.some((drama) => drama?.historicalEpisodes && drama.playCountFailed)),
           },
         ]
       : [],
@@ -1779,7 +1782,8 @@ function buildPlayCountHistoryEntry(platform, stats, createdAt) {
       id: String(drama?.dramaId ?? drama?.title ?? `play-${index}`),
       title: drama?.title || "未知作品",
       segments: [
-        buildHistoryMetricSegment("playCount", "总播放量", formatPlayCountDisplay(drama?.playCountTotal, drama?.playCountFailed)),
+        buildHistoryMetricSegment("playCount", "总播放量",
+          formatPlayCountDisplay(drama?.playCountTotal, drama?.playCountFailed, drama?.historicalEpisodes)),
       ],
     })),
   };

@@ -949,9 +949,9 @@ function PinnedHomeUpdate() {
 
   if (!text) return null;
   return (
-    <Alert variant="warm" role="status" aria-label="首页置顶更新" className="min-w-0 pr-14">
+    <Alert variant="warm" role="status" aria-label="首页置顶更新" className="min-w-0 pr-10 pointer-coarse:pr-13">
       <BellIcon aria-hidden="true" />
-      <AlertDescription className="min-w-0 whitespace-pre-wrap text-inherit [overflow-wrap:anywhere]">
+      <AlertDescription className="min-w-0 whitespace-pre-wrap text-inherit [overflow-wrap:anywhere] ![text-wrap:wrap] md:![text-wrap:wrap]">
         <p>{text}</p>
       </AlertDescription>
       <Button

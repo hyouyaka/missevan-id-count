@@ -1520,7 +1520,7 @@ export function ToolView({ initialAppConfig }) {
         ? null
         : (Array.isArray(options.loadedDramas) ? options.loadedDramas : []).find((item) => String(item?.drama?.id) === id)
           || getLoadedDramaById(platform, id);
-      if (loaded) {
+      if (loaded && !(options.allowPaidIdFallback && loaded.historical_episodes)) {
         loadedById.set(id, loaded);
         return;
       }
@@ -1542,6 +1542,12 @@ export function ToolView({ initialAppConfig }) {
       payload.force_refresh = true;
     }
     if (platform === "missevan") {
+      if (options.allowPaidIdFallback) payload.allow_paid_id_fallback = true;
+      if (options.allowHistoricalEpisodes) payload.allow_historical_episodes = true;
+      if (options.allowHistoricalRevenue) {
+        payload.allow_historical_revenue = true;
+        payload.skip_historical_episode_titles = true;
+      }
       const soundIdMap = {};
       missingIds.forEach((id) => {
         const searchResult = searchResults.find((item) => String(item?.id) === id);
@@ -1580,6 +1586,8 @@ export function ToolView({ initialAppConfig }) {
         success: false,
         id,
         accessDenied: Boolean(result?.accessDenied),
+        catalogForbidden: result?.catalog_forbidden === true || result?.paid_id_catalog_forbidden === true,
+        historicalCard: result?.historical_card,
       };
     });
   }
@@ -1630,6 +1638,7 @@ export function ToolView({ initialAppConfig }) {
     const currentState = platformStatesRef.current[platform];
     const existingDramaMap = new Map(currentState.dramas.map((drama) => [String(drama?.drama?.id), drama]));
     const mergedDramas = [...currentState.dramas];
+    const paidIdFallbackDramas = [];
     const importedIdSet = new Set();
     const requestedIdSet = new Set(ids.map((id) => String(id)));
 
@@ -1638,15 +1647,26 @@ export function ToolView({ initialAppConfig }) {
 
       const missingIds = ids
         .map((id) => String(id))
-        .filter((id) => !existingDramaMap.has(String(id)));
-      const batchResult = await fetchDramasByIds(platform, missingIds);
+        .filter((id) => !existingDramaMap.has(id) || (
+          options.allowPaidIdFallback && existingDramaMap.get(id)?.historical_episodes
+        ));
+      const batchResult = await fetchDramasByIds(platform, missingIds, undefined, {
+        allowPaidIdFallback: options.allowPaidIdFallback,
+        allowHistoricalEpisodes: platform === "missevan" && !options.allowPaidIdFallback,
+      });
       batchResult.forEach((result) => {
         if (result?.success && result?.drama) {
+          if (result.drama.paid_id_fallback) {
+            paidIdFallbackDramas.push(result.drama);
+            return;
+          }
           const drama = {
             ...result.drama,
             expanded: shouldExpandImported,
           };
-          mergedDramas.push(drama);
+          const existingIndex = mergedDramas.findIndex((item) => String(item?.drama?.id) === String(result.id));
+          if (existingIndex < 0) mergedDramas.push(drama);
+          else mergedDramas[existingIndex] = drama;
           existingDramaMap.set(String(result.id), drama);
           importedIdSet.add(String(result.id));
           return;
@@ -1699,7 +1719,7 @@ export function ToolView({ initialAppConfig }) {
         scrollToPanel(resultsPanelRef);
       }
       return {
-        dramas: mergedDramas,
+        dramas: [...paidIdFallbackDramas, ...mergedDramas],
         importedIds: Array.from(importedIdSet),
         requestedIds: Array.from(requestedIdSet),
       };
@@ -1818,11 +1838,15 @@ export function ToolView({ initialAppConfig }) {
       if (replaySearchGenerationRef.current !== generation) return state;
       const dramas = patch.dramas ?? state.dramas;
       const currentCardsById = new Map((state.searchResults || []).map((card) => [String(card.id), card]));
-      const cardsById = new Map((patch.cards ?? state.searchResults ?? []).map((card) => [String(card.id), card]));
+      const cardsById = new Map([
+        ...currentCardsById,
+        ...(patch.cards ?? []).map((card) => [String(card.id), card]),
+      ]);
       const dramasById = new Map((dramas || []).map((drama) => [String(drama?.drama?.id), drama]));
       const cards = dramaIds.flatMap((id) => {
         const card = cardsById.get(String(id));
-        const detail = dramasById.get(String(id))?.drama;
+        const dramaInfo = dramasById.get(String(id));
+        const detail = dramaInfo?.drama;
         if (!card && !detail) return [];
         const currentCard = currentCardsById.get(String(id));
         // Cards and episode details arrive independently of the metric queue.
@@ -1844,7 +1868,7 @@ export function ToolView({ initialAppConfig }) {
           ...completedMetrics,
           ...terminalFailureMetrics,
           id: String(id),
-          title: detail?.name || card?.title || "",
+          title: detail?.name || card?.title || card?.name || "",
           platform,
           checked: true,
           metrics_status: metricsStatus,
@@ -2040,9 +2064,12 @@ export function ToolView({ initialAppConfig }) {
       preserveScroll: true,
       selectMode: "paid",
       platform,
+      allowPaidIdFallback: platform === "missevan",
       });
     const nextDramas = importResult?.dramas || platformStatesRef.current[platform]?.dramas || [];
-    const drama = nextDramas.find((item) => String(item?.drama?.id) === normalizedDramaId);
+    const drama = nextDramas.find((item) =>
+      String(item?.drama?.id) === normalizedDramaId && (!item.historical_episodes || item.paid_id_fallback)
+    );
     if (!drama) {
       toast.warning("剧集分集数据暂不可用。");
       return;
@@ -2066,6 +2093,7 @@ export function ToolView({ initialAppConfig }) {
       drama_title: dramaTitle,
       episode_title: episode.name,
       duration: Number(episode.duration ?? 0),
+      ...(drama.historical_episodes ? { historical_episodes: true } : {}),
     }));
     const paidSource = resolveIdStatisticsSource({ platform, dramas: nextDramas, selectedEpisodes: selectedPaidEpisodes, source: options?.source });
     await startIdStatisticsForEpisodes(
@@ -2105,7 +2133,11 @@ export function ToolView({ initialAppConfig }) {
       await startStatsTask(
         platform,
         "revenue",
-        { dramaIds, source: options?.source },
+        {
+          dramaIds,
+          source: options?.source,
+          ...(options.historicalRevenueDramaIds?.length ? { historicalRevenueDramaIds: options.historicalRevenueDramaIds } : {}),
+        },
         runId,
         signal
       );
@@ -2180,17 +2212,30 @@ export function ToolView({ initialAppConfig }) {
       const freshDetailsReady = new Promise((resolve) => { resolveFreshDetails = resolve; });
       updatePlatformState(platform, (state) => setManualSearchResultsState(state, [], { searchGeneration }));
       openSearchPlatform(platform);
+      const allowPaidIdFallback = platform === "missevan" && replay.operation === "paid_id";
+      const allowHistoricalRevenue = platform === "missevan" && replay.operation === "revenue";
+      const allowHistoricalEpisodes = platform === "missevan" && !allowPaidIdFallback && !allowHistoricalRevenue;
+      const detailsOptions = { forceRefresh: true, allowPaidIdFallback, allowHistoricalEpisodes, allowHistoricalRevenue };
+      const detailsRequest = fetchDramasByIds(platform, dramaIds, preparationAbortController.signal, detailsOptions);
       const cardsRequest = (async () => {
+        const cardIds = allowPaidIdFallback || allowHistoricalEpisodes || allowHistoricalRevenue
+          ? (await detailsRequest).filter((result) =>
+            !result.drama?.paid_id_fallback && !result.drama?.historical_episodes && !result.drama?.historical_revenue &&
+            !result.catalogForbidden && !result.accessDenied
+          ).map((result) => result.id)
+          : dramaIds;
+        if (!cardIds.length || cardsAbortController.signal.aborted) return null;
         const endpoint = platform === "manbo" ? "/manbo/getdramacards" : "/getdramacards";
-        const body = platform === "manbo" ? { items: dramaIds.map((raw) => ({ raw })), suppressUsageLog: true } : { drama_ids: dramaIds, suppressUsageLog: true };
+        const body = platform === "manbo" ? { items: cardIds.map((raw) => ({ raw })), suppressUsageLog: true } : { drama_ids: cardIds, suppressUsageLog: true };
         const response = await fetch(buildVersionedUrl(endpoint, appConfigRef.current.frontendVersion), {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: cardsAbortController.signal,
         });
         const data = await parseVersionedJsonResponse(response);
         return { response, data };
       })();
-      void cardsRequest.then(async ({ response, data }) => {
-        if (cardsAbortController.signal.aborted || replaySearchGenerationRef.current !== searchGeneration) return;
+      void cardsRequest.then(async (result) => {
+        if (!result || cardsAbortController.signal.aborted || replaySearchGenerationRef.current !== searchGeneration) return;
+        const { response, data } = result;
         const cards = Array.isArray(data?.results) ? data.results : [];
         if (response.ok && data?.success && cards.length) {
           updateReplaySearch(platform, searchGeneration, dramaIds, { cards });
@@ -2218,10 +2263,10 @@ export function ToolView({ initialAppConfig }) {
           replayCardsAbortControllerRef.current = null;
         }
       });
-      let refreshed = await fetchDramasByIds(platform, dramaIds, preparationAbortController.signal, { forceRefresh: true });
+      let refreshed = await detailsRequest;
       if (platform === "missevan" && !preparationAbortController.signal.aborted &&
           !refreshed.some((result) => result?.accessDenied)) {
-        const failedIds = new Set(refreshed.filter((result) => !result?.success || !result?.drama)
+        const failedIds = new Set(refreshed.filter((result) => (!result?.success || !result?.drama) && !result?.catalogForbidden)
           .map((result) => String(result.id)));
         if (failedIds.size) {
           const cardResult = await cardsRequest.catch(() => null);
@@ -2230,7 +2275,7 @@ export function ToolView({ initialAppConfig }) {
           if (retryCards.length && !preparationAbortController.signal.aborted &&
               replaySearchGenerationRef.current === searchGeneration) {
             const retries = await fetchDramasByIds(platform, retryCards.map((card) => card.id), preparationAbortController.signal, {
-              forceRefresh: true,
+              ...detailsOptions,
               searchResults: retryCards,
             });
             const retriesById = new Map(retries.map((result) => [String(result.id), result]));
@@ -2246,6 +2291,21 @@ export function ToolView({ initialAppConfig }) {
         toast.warning("统计任务运行中，已停止刷新准备。");
         return;
       }
+      const historicalCards = refreshed.flatMap(({ id, drama, catalogForbidden, historicalCard }) => {
+        const card = drama?.historical_card ?? historicalCard;
+        if (card) return [card];
+        if (!catalogForbidden && !drama?.historical_episodes && !drama?.paid_id_fallback && !drama?.historical_revenue) return [];
+        return [{
+          id,
+          name: drama?.drama?.name || `作品 ${id}`,
+          sound_id: drama?.episodes?.episode?.[0]?.sound_id,
+          details_unavailable: true,
+          metrics_by_sound: true,
+        }];
+      });
+      if (historicalCards.length) {
+        updateReplaySearch(platform, searchGeneration, dramaIds, { cards: historicalCards });
+      }
       const failed = refreshed.find((result) => !result?.success || !result?.drama);
       if (failed) {
         if (failed.accessDenied) {
@@ -2256,16 +2316,22 @@ export function ToolView({ initialAppConfig }) {
         return;
       }
       const freshDramas = refreshed.map((result) => result.drama);
-      freshDramasForCards = freshDramas;
+      const completeDramas = freshDramas.filter((drama) => !drama.paid_id_fallback && !drama.historical_revenue);
+      freshDramasForCards = completeDramas;
       resolveFreshDetails();
-      updateReplaySearch(platform, searchGeneration, dramaIds, { dramas: freshDramas });
+      updateReplaySearch(platform, searchGeneration, dramaIds, { dramas: completeDramas });
       if (replay.operation === "revenue") {
-        const selectedEpisodes = freshDramas.flatMap((drama) => getRevenueEpisodesForDrama(platform, drama).map((episode) => ({
+        const selectedEpisodes = completeDramas.flatMap((drama) => getRevenueEpisodesForDrama(platform, drama).map((episode) => ({
           drama_id: String(drama?.drama?.id ?? ""), sound_id: String(episode?.sound_id ?? ""), drama_title: drama?.drama?.name || "", episode_title: episode?.name || "", duration: Number(episode?.duration ?? 0),
         })).filter((episode) => episode.drama_id && episode.sound_id));
-        updateReplaySearch(platform, searchGeneration, dramaIds, { dramas: freshDramas, selectedEpisodes });
+        updateReplaySearch(platform, searchGeneration, dramaIds, { dramas: completeDramas, selectedEpisodes });
+        const historicalRevenueDramaIds = freshDramas.filter((drama) => drama.historical_revenue)
+          .map((drama) => drama.drama.id);
         statisticsStarted = true;
-        await startRevenueEstimate(replay.dramaIds, { platform, replay, source: appendRefreshSource(replay.source), refreshSignal: preparationAbortController.signal });
+        await startRevenueEstimate(replay.dramaIds, {
+          platform, replay, historicalRevenueDramaIds,
+          source: appendRefreshSource(replay.source), refreshSignal: preparationAbortController.signal,
+        });
         return;
       }
       if (replay.operation === "paid_id") {
@@ -2281,13 +2347,18 @@ export function ToolView({ initialAppConfig }) {
             drama_title: drama?.drama?.name || "",
             episode_title: episode.name,
             duration: Number(episode.duration ?? 0),
+            ...(drama.historical_episodes ? { historical_episodes: true } : {}),
           }))
         );
         if (!selectedPaidEpisodes.length) {
           toast.warning("当前作品没有可统计的付费分集。");
           return;
         }
-        updateReplaySearch(platform, searchGeneration, dramaIds, { dramas: freshDramas, selectedEpisodes: selectedPaidEpisodes });
+        const completeDramaIds = new Set(completeDramas.map((drama) => String(drama.drama.id)));
+        updateReplaySearch(platform, searchGeneration, dramaIds, {
+          dramas: completeDramas,
+          selectedEpisodes: selectedPaidEpisodes.filter((episode) => completeDramaIds.has(episode.drama_id)),
+        });
         statisticsStarted = true;
         await startIdStatisticsForEpisodes(selectedPaidEpisodes, "当前作品没有可统计的付费分集。", {
           platform,
@@ -2316,6 +2387,7 @@ export function ToolView({ initialAppConfig }) {
             drama_title: freshDrama?.drama?.name || "",
             episode_title: episode?.name || "",
             duration: Number(episode?.duration ?? 0),
+            ...(freshDrama.historical_episodes ? { historical_episodes: true } : {}),
           });
         });
       }

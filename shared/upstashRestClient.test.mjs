@@ -30,3 +30,23 @@ test("task-scoped Upstash commands abort after their requested timeout", async (
     /Upstash request timed out after 10ms/
   );
 });
+
+test("Upstash requests honor caller cancellation alongside the timeout", async () => {
+  const controller = new AbortController();
+  const reason = new DOMException("Client disconnected", "AbortError");
+  let calls = 0;
+  const client = createUpstashRestClient({
+    upstashRestUrl: "https://unused.invalid",
+    upstashRestToken: "token",
+    fetchImpl: async (_url, { signal }) => {
+      calls++;
+      controller.abort(reason);
+      signal.throwIfAborted();
+    },
+  });
+
+  const options = { signal: controller.signal, timeoutMs: 1_000 };
+  await assert.rejects(client.command(["GET", "titles"], options), (error) => error === reason);
+  await assert.rejects(client.command(["GET", "titles"], options), (error) => error === reason);
+  assert.equal(calls, 1);
+});

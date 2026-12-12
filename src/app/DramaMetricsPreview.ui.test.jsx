@@ -48,19 +48,30 @@ test("opening fetches fresh complete numbers without navigating or showing stale
   expect(usageActions()).toEqual([expect.objectContaining({ action: "drama_preview_open", platform: "missevan", dramaId: "123", source: "ranks" })]);
 });
 
-test("playback-only works with unavailable details can be previewed without entering statistics", async () => {
-  metricsRequest.mockResolvedValue(response({ success: true, metrics: { view_count: 1234 }, details_unavailable: true }));
-  const enter = vi.fn();
+test("works with unavailable details show web metrics and can enter statistics", async () => {
+  metricsRequest.mockResolvedValue(response({
+    success: true,
+    metrics: { view_count: 1234, subscription_num: 398316, reward_num: null, reward_total: 2771736 },
+    details_unavailable: true,
+  }));
+  const enter = vi.fn(async () => true);
   const user = userEvent.setup();
-  render(<Preview onEnterStatistics={enter} />);
+  render(<Preview item={{ sound_id: 7828517, details_unavailable: true }} onEnterStatistics={enter} />);
   await user.click(screen.getByRole("button", { name: "作品标题" }));
   const dialog = screen.getByRole("dialog", { name: "测试作品" });
   expect(await within(dialog).findByText("1234")).toBeVisible();
-  expect(within(dialog).getByText("分集暂不可用")).toBeVisible();
+  expect(within(dialog).getByText("398316")).toBeVisible();
+  expect(within(dialog).getByText("打赏人数")).toBeVisible();
+  expect(within(dialog).getByText("暂不可用")).toBeVisible();
+  expect(within(dialog).queryByText("打赏榜总和")).not.toBeInTheDocument();
+  expect(within(dialog).getByText(/^数据获取于：\d{2}:\d{2}:\d{2}$/)).toBeVisible();
+  expect(within(dialog).queryByText("分集暂不可用")).not.toBeInTheDocument();
+  expect(JSON.parse(metricCalls()[0][1].body)).toMatchObject({ soundId: 7828517 });
   const action = within(dialog).getByRole("button", { name: "进入统计" });
-  expect(action).toBeDisabled();
+  expect(action).toBeEnabled();
   await user.click(action);
-  expect(enter).not.toHaveBeenCalled();
+  expect(enter).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
 });
 
 test("reports preview closure both on dismissal and when the trigger unmounts", async () => {
@@ -172,7 +183,8 @@ test.each(["ACCESS_DENIED", "METRICS_RATE_LIMITED", "METRICS_TIMEOUT"])("initial
   render(<Preview />);
   await userEvent.click(screen.getByRole("button", { name: "作品标题" }));
   expect(await screen.findByText("数据获取失败")).toBeVisible();
-  expect(screen.getAllByText("获取失败")).toHaveLength(3);
+  expect(screen.getAllByText("获取失败")).toHaveLength(2);
+  expect(screen.getByText("暂不可用")).toBeVisible();
   expect(screen.getByRole("button", { name: "进入统计" })).toBeEnabled();
   expect(metricCalls()).toHaveLength(1);
 });

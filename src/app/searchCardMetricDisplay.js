@@ -47,10 +47,14 @@ export function isValidSearchCardMetricNumber(value) {
   return Number.isFinite(Number(value));
 }
 
+export function getUnavailableSearchCardMetricText(field) {
+  return field === "reward_num" ? "暂不可用" : "获取失败";
+}
+
 function buildUniformMetricDisplay(definitions, value, loading = false) {
-  return definitions.map(({ label }) => ({
+  return definitions.map(({ field, label }) => ({
     label,
-    value,
+    value: value ?? getUnavailableSearchCardMetricText(field),
     loading,
     failed: false,
   }));
@@ -75,7 +79,7 @@ export function buildSearchCardMetricDisplay(platform, item = {}) {
     return buildUniformMetricDisplay(definitions, "暂不可用");
   }
   if (status !== "ready") {
-    return buildUniformMetricDisplay(definitions, "获取失败");
+    return buildUniformMetricDisplay(definitions);
   }
 
   return definitions.flatMap(({ field, label }) => {
@@ -86,7 +90,7 @@ export function buildSearchCardMetricDisplay(platform, item = {}) {
     const valid = isValidSearchCardMetricNumber(value);
     return [{
       label,
-      value: valid ? formatPlainNumber(value) : "获取失败",
+      value: valid ? formatPlainNumber(value) : getUnavailableSearchCardMetricText(field),
       loading: false,
       failed: !valid,
     }];
